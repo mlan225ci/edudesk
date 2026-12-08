@@ -4,7 +4,8 @@ import { AlarmClock, FolderOpen, Search, SearchX } from "lucide-react";
 import { prisma } from "@/lib/db";
 import { delaiTexte, formatJour, nomComplet } from "@/lib/format";
 import { STATUTS, TON_STATUT } from "@/lib/labels";
-import { masqueChiffres, peutCreerClient } from "@/server/permissions";
+import { chargeEtape, masqueChiffres, peutCreerClient, rolesDeLEtape, voitTelephoneClient, voitTousLesDossiers } from "@/server/permissions";
+import { regleActive } from "@/server/regles";
 import { requireUser } from "@/server/session";
 import { Onglets } from "@/components/onglets";
 import { Avatar, Badge, EnTete, Vide } from "@/components/ui";
@@ -15,13 +16,19 @@ export const metadata = { title: "Dossiers" };
 export default async function DossiersPage({
   searchParams,
 }: {
-  searchParams: Promise<{ q?: string; destination?: string; procedure?: string; retard?: string; statut?: string }>;
+  searchParams: Promise<{ q?: string; destination?: string; procedure?: string; retard?: string; statut?: string; archives?: string }>;
 }) {
   const user = await requireUser();
   const masque = masqueChiffres(user);
+  const lectureEtapesGlobale = await regleActive("etapesVisiblesLecture");
+  const tous = voitTousLesDossiers(user) || lectureEtapesGlobale;
+  const telephone = voitTelephoneClient(user);
   const filtres = await searchParams;
   const statut = filtres.statut && filtres.statut in STATUTS ? (filtres.statut as StatutDossier) : undefined;
-  const base: Prisma.DossierWhereInput = user.role === "PARTENAIRE" ? { client: { partenaireId: user.partenaireId ?? "__aucun__" } } : {};
+  const voirArchives = filtres.archives === "1";
+  const base: Prisma.DossierWhereInput = user.role === "PARTENAIRE"
+    ? { archiveLe: voirArchives ? { not: null } : null, client: { partenaireId: user.partenaireId ?? "__aucun__" } }
+    : { archiveLe: voirArchives ? { not: null } : null };
   const where: Prisma.DossierWhereInput = { ...base };
   if (filtres.destination || filtres.procedure) {
     where.procedure = {
@@ -43,15 +50,41 @@ export default async function DossiersPage({
     prisma.procedure.findMany({ orderBy: [{ destination: "asc" }, { nom: "asc" }] }),
     prisma.dossier.findMany({
       where,
-      include: { client: true, procedure: true, etapes: { select: { statut: true, titre: true, limiteLe: true }, orderBy: { rang: "asc" } } },
-      orderBy: { ouvertLe: "desc" },
+      include: {
+        client: true,
+        procedure: true,
+        etapes: {
+          select: {
+            statut: true,
+            titre: true,
+            limiteLe: true,
+            roles: true,
+            responsableId: true,
+            deleguesIds: true,
+            etapeModele: { select: { roles: true, rolesCloture: true } },
+          },
+          orderBy: { rang: "asc" },
+        },
+      },
+      orderBy: { ouvertLe: "asc" },
     }),
     prisma.dossier.groupBy({ by: ["statut"], where: base, _count: true }),
   ]);
   const maintenant = new Date();
+  const concernes = tous
+    ? dossiers
+    : dossiers.filter((dossier) =>
+        dossier.etapes.some(
+          (etape) =>
+            etape.statut === "EN_COURS" &&
+            (etape.responsableId === user.id ||
+              Boolean(etape.deleguesIds && etape.deleguesIds.split(",").includes(user.id)) ||
+              chargeEtape(user, rolesDeLEtape(etape))),
+        ),
+      );
   const visibles = filtres.retard
-    ? dossiers.filter((dossier) => dossier.etapes.some((etape) => etape.statut === "EN_COURS" && etape.limiteLe && etape.limiteLe < maintenant))
-    : dossiers;
+    ? concernes.filter((dossier) => dossier.etapes.some((etape) => etape.statut === "EN_COURS" && etape.limiteLe && etape.limiteLe < maintenant))
+    : concernes;
   const total = compteurs.reduce((somme, ligne) => somme + ligne._count, 0);
   const lien = (changement: Record<string, string | undefined>) => {
     const params = new URLSearchParams();
@@ -65,7 +98,13 @@ export default async function DossiersPage({
       <EnTete
         titre={user.role === "PARTENAIRE" ? "Mes clients" : "Dossiers"}
         icone={FolderOpen}
-        description="Chaque dossier suit les étapes de sa procédure. Cliquez sur une ligne pour voir l'étape en cours."
+        description={
+          voitTousLesDossiers(user)
+            ? "Tous les dossiers de l'entreprise. Cliquez sur une ligne pour ouvrir le dossier."
+            : lectureEtapesGlobale
+              ? "Tous les dossiers en consultation. Seules vos étapes restent modifiables."
+              : "Les dossiers dont l'étape en cours vous concerne. Les tâches des autres intervenants sont dans leurs missions."
+        }
         actions={
           peutCreerClient(user) ? (
             <Link href="/clients?nouveau=1" className="bouton">
@@ -76,7 +115,7 @@ export default async function DossiersPage({
       />
 
       <Onglets
-        actif={lien({ statut })}
+        actif={voirArchives ? "/dossiers?archives=1" : lien({ statut })}
         onglets={[
           { href: lien({ statut: undefined }), label: "Tous", nombre: total },
           ...(Object.keys(STATUTS) as StatutDossier[]).map((cle) => ({
@@ -84,6 +123,7 @@ export default async function DossiersPage({
             label: STATUTS[cle],
             nombre: compteurs.find((ligne) => ligne.statut === cle)?._count ?? 0,
           })),
+          { href: "/dossiers?archives=1", label: "Archivés" },
         ]}
       />
 
@@ -121,6 +161,7 @@ export default async function DossiersPage({
             <thead>
               <tr>
                 <th className="!pl-5">Client</th>
+                {telephone ? <th>Téléphone</th> : null}
                 <th>Destination</th>
                 <th>Statut</th>
                 <th>Étape en cours</th>
@@ -145,6 +186,7 @@ export default async function DossiersPage({
                         </span>
                       </Link>
                     </td>
+                    {telephone ? <td className="tabular-nums text-ink/70">{dossier.client.telephone}</td> : null}
                     <td>{dossier.procedure.destination}</td>
                     <td>
                       <Badge ton={TON_STATUT[dossier.statut]} point>{STATUTS[dossier.statut]}</Badge>

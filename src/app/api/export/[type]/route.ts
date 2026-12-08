@@ -2,7 +2,7 @@ import { NextResponse } from "next/server";
 import { prisma } from "@/lib/db";
 import { cleMois, moisDepuisCle, nomComplet } from "@/lib/format";
 import { STATUTS, labelCategorie, labelMode, labelSource, labelTypePaiement } from "@/lib/labels";
-import { masqueChiffres, voitCompta, voitDepenses, voitFinance, voitRapports } from "@/server/permissions";
+import { masqueChiffres, voitCompta, voitDepenses, voitFinance, voitPartenaires, voitRapports } from "@/server/permissions";
 import { getUser } from "@/server/session";
 import { lirePeriode } from "@/server/statistiques";
 
@@ -17,6 +17,10 @@ function csv(entetes: string[], lignes: Ligne[]) {
 }
 
 const jour = (date: Date | null | undefined) => (date ? date.toISOString().slice(0, 10) : "");
+const jourSage = (date: Date) => {
+  const [annee, mois, jourMois] = date.toISOString().slice(0, 10).split("-");
+  return `${jourMois}/${mois}/${annee}`;
+};
 
 export async function GET(request: Request, context: { params: Promise<{ type: string }> }) {
   const user = await getUser();
@@ -56,10 +60,45 @@ export async function GET(request: Request, context: { params: Promise<{ type: s
     );
   } else if (type === "ecritures") {
     if (!voitCompta(user) && !masquer) return new NextResponse("Non autorise", { status: 403 });
-    const ecritures = await prisma.ecriture.findMany({ where: { date: periode }, orderBy: [{ date: "asc" }, { journal: "asc" }] });
+    const ecritures = await prisma.ecriture.findMany({
+      where: { date: periode },
+      orderBy: [{ date: "asc" }, { journal: "asc" }, { id: "asc" }],
+      include: {
+        paiement: {
+          select: {
+            numero: true,
+            referenceExterne: true,
+            client: { select: { prenom: true, nom: true } },
+            facture: { select: { numero: true, echeanceLe: true } },
+            factureReglee: { select: { numero: true, echeanceLe: true } },
+          },
+        },
+        depense: { select: { numero: true, reference: true, fournisseur: true } },
+      },
+    });
+    const factureIds = [...new Set(ecritures.flatMap((ecriture) => (ecriture.factureId ? [ecriture.factureId] : [])))];
+    const facturesLiees = factureIds.length
+      ? await prisma.facture.findMany({ where: { id: { in: factureIds } }, select: { id: true, numero: true, echeanceLe: true } })
+      : [];
+    const parFacture = new Map(facturesLiees.map((facture) => [facture.id, facture]));
     contenu = csv(
-      ["Date", "Journal", "Compte", "Libellé", "Débit", "Crédit"],
-      ecritures.map((e) => [jour(e.date), e.journal, e.compte, e.libelle, e.debit ? chiffre(e.debit) : "", e.credit ? chiffre(e.credit) : ""]),
+      ["Code journal", "Date d'écriture", "N°pièce", "N°facture", "Référence", "Compte générale", "compte tiers", "Libéllé écriture", "Date déchéance", "Montant debit", "Montant credit"],
+      ecritures.map((ecriture) => {
+        const facture = (ecriture.factureId ? parFacture.get(ecriture.factureId) : undefined) ?? ecriture.paiement?.facture ?? ecriture.paiement?.factureReglee ?? null;
+        return [
+          ecriture.journal,
+          jourSage(ecriture.date),
+          ecriture.paiement?.numero ?? ecriture.depense?.numero ?? "",
+          facture?.numero ?? "",
+          ecriture.paiement?.referenceExterne ?? ecriture.depense?.reference ?? "",
+          ecriture.compte,
+          ecriture.paiement ? nomComplet(ecriture.paiement.client) : ecriture.depense?.fournisseur ?? "",
+          ecriture.libelle,
+          facture?.echeanceLe ? jourSage(facture.echeanceLe) : "",
+          ecriture.debit ? chiffre(ecriture.debit) : "",
+          ecriture.credit ? chiffre(ecriture.credit) : "",
+        ];
+      }),
     );
   } else if (type === "dossiers") {
     const dossiers = await prisma.dossier.findMany({
@@ -87,6 +126,27 @@ export async function GET(request: Request, context: { params: Promise<{ type: s
     contenu = csv(
       ["Nom", "Prénom", "Téléphone", "E-mail", "Pays visé", "Responsable", "Partenaire", "Dossiers", "Créé le"],
       clients.map((c) => [c.nom, c.prenom, c.telephone, c.email, c.paysVise, c.responsable ? `${c.responsable.prenom} ${c.responsable.nom}` : "", c.partenaire?.nom, chiffre(c._count.dossiers), jour(c.creeLe)]),
+    );
+  } else if (type === "partenaires") {
+    if (!voitPartenaires(user) && !masquer) return new NextResponse("Non autorise", { status: 403 });
+    const recherche = (parametres.get("q") ?? "").trim().toLocaleLowerCase("fr");
+    const statutFiltre = parametres.get("statut") ?? "";
+    const partenaires = await prisma.partenaire.findMany({
+      orderBy: { nom: "asc" },
+      include: { clients: { include: { dossiers: { select: { statut: true, procedure: { select: { commissionXof: true } } } } } } },
+    });
+    const visibles = partenaires.filter((partenaire) => {
+      if (statutFiltre && partenaire.statut !== statutFiltre) return false;
+      if (!recherche) return true;
+      return [partenaire.nom, partenaire.telephone, partenaire.email, partenaire.convention, partenaire.type].some((valeur) => valeur?.toLocaleLowerCase("fr").includes(recherche));
+    });
+    contenu = csv(
+      ["Nom", "Type", "Téléphone", "E-mail", "Convention", "Statut", "Dossiers", "Commissions XOF"],
+      visibles.map((partenaire) => {
+        const dossiers = partenaire.clients.flatMap((client) => client.dossiers).filter((dossier) => dossier.statut !== "REORIENTE");
+        const commissions = dossiers.reduce((somme, dossier) => somme + dossier.procedure.commissionXof, 0);
+        return [partenaire.nom, partenaire.type, partenaire.telephone, partenaire.email, partenaire.convention, partenaire.statut, dossiers.length, chiffre(commissions)];
+      }),
     );
   } else if (type === "prospects") {
     const prospects = await prisma.prospect.findMany({ include: { partenaire: true }, orderBy: { creeLe: "asc" } });

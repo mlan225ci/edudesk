@@ -9,7 +9,7 @@ import { supprimerDevis } from "@/server/devis-actions";
 import { annulerFacture, creerFacture, enregistrerPaiement, facturerDevis } from "@/server/engine";
 import { aLeDroit } from "@/server/acces";
 import { lireModules } from "@/server/modules";
-import { peutAnnulerFacture, peutEncaisser, estLectureSeule } from "@/server/permissions";
+import { peutAnnulerFacture, peutEncaisser, peutFacturer, estLectureSeule } from "@/server/permissions";
 import { requireUser } from "@/server/session";
 
 function entier(valeur: FormDataEntryValue | null) {
@@ -93,6 +93,33 @@ export async function annulerFactureAction(_etat: EtatAction, formData: FormData
   if (!motif) return { error: "Indiquez le motif de l'annulation." };
   const resultat = await annulerFacture({ factureId: String(formData.get("factureId") ?? ""), motif, actor: user });
   if (!resultat.ok) return { error: resultat.error };
+  revalidatePath("/", "layout");
+  return null;
+}
+
+/** COM-1 : Permet de modifier un devis (objet, montant, validité, notes, conditions) sans qu'il soit figé. */
+export async function modifierDevis(_etat: EtatAction, formData: FormData): Promise<EtatAction> {
+  const user = await requireUser();
+  if (estLectureSeule(user)) return { error: "Ce profil consulte seulement." };
+  if (!peutFacturer(user)) return { error: "Modification réservée à la facturation et à la direction." };
+  const devisId = String(formData.get("devisId") ?? "");
+  const objet = String(formData.get("objet") ?? "").trim();
+  if (!objet) return { error: "L'objet du devis est requis." };
+  const conditions = String(formData.get("conditions") ?? "").trim() || null;
+  const valable = String(formData.get("validiteLe") ?? "").trim();
+  const totalBrut = entier(formData.get("total"));
+  const { prisma } = await import("@/lib/db");
+  const existant = await prisma.devis.findUnique({ where: { id: devisId } });
+  if (!existant) return { error: "Devis introuvable." };
+  await prisma.devis.update({
+    where: { id: devisId },
+    data: {
+      objet,
+      conditions,
+      ...(valable ? { validiteLe: new Date(`${valable}T12:00:00.000Z`) } : {}),
+      ...(totalBrut > 0 ? { total: totalBrut } : {}),
+    },
+  });
   revalidatePath("/", "layout");
   return null;
 }

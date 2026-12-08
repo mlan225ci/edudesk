@@ -1,13 +1,12 @@
 import Link from "next/link";
-import { Bell, BellOff, ChevronRight, Mail, MessageSquareText, Paperclip, RotateCcw, Settings } from "lucide-react";
+import { Bell, BellOff, ChevronRight, MessageSquareText, Settings } from "lucide-react";
 import { prisma } from "@/lib/db";
-import { formatDate } from "@/lib/format";
-import { BoutonEnvoi, FormAction } from "@/components/formulaire";
+import { formatDate, nomComplet } from "@/lib/format";
 import { Badge, EnTete, Info, Vide } from "@/components/ui";
 import { Onglets } from "@/components/onglets";
 import { RafraichirCompteur } from "@/components/rafraichir-compteur";
 import { EnvoyerMailClient } from "@/components/envoyer-mail-client";
-import { renvoyerMail } from "@/server/communication-actions";
+import { ListeCourriers, type CourrierLigne } from "@/components/liste-courriers";
 import { limiteAuxClientsAttribues, voitDirection } from "@/server/permissions";
 import { requireUser } from "@/server/session";
 
@@ -35,17 +34,18 @@ export default async function NotificationsPage({ searchParams }: { searchParams
     user.role === "PARTENAIRE"
       ? await prisma.dossier.findMany({ where: { client: { partenaireId: user.partenaireId ?? "__aucun__" } }, select: { id: true } })
       : [];
+  const voitJournaux = direction;
   const sms =
-    vue === "sms"
+    vue === "sms" && (user.role === "PARTENAIRE" || voitJournaux)
       ? await prisma.notificationSms.findMany({
           where: user.role === "PARTENAIRE" ? { type: "PARTENAIRE", dossierId: { in: dossiersPartenaire.map((dossier) => dossier.id) } } : {},
           orderBy: { creeLe: "desc" },
           take: 80,
         })
       : [];
-  const mails =
-    vue === "mail" && user.role !== "PARTENAIRE"
-      ? await prisma.notificationMail.findMany({ orderBy: { creeLe: "desc" }, take: 80 })
+  const mailsBruts =
+    vue === "mail" && voitJournaux
+      ? await prisma.notificationMail.findMany({ orderBy: { creeLe: "desc" }, take: 300 })
       : [];
   const clients =
     user.role === "PARTENAIRE"
@@ -58,6 +58,24 @@ export default async function NotificationsPage({ searchParams }: { searchParams
           select: { id: true, prenom: true, nom: true, email: true },
           orderBy: [{ nom: "asc" }, { prenom: "asc" }],
         });
+  const nomParEmail = new Map<string, string>();
+  for (const client of clients) {
+    if (client.email?.trim()) nomParEmail.set(client.email.trim().toLowerCase(), nomComplet(client));
+  }
+  const mails: CourrierLigne[] = mailsBruts.map((m) => ({
+    id: m.id,
+    destinataire: m.destinataire,
+    nomDestinataire: nomParEmail.get(m.destinataire.trim().toLowerCase()) ?? null,
+    type: m.type,
+    sujet: m.sujet,
+    corps: m.corps,
+    pieceJointe: m.pieceJointe,
+    statut: m.statut,
+    erreur: m.erreur,
+    creeLeIso: m.creeLe.toISOString(),
+    creeLeLabel: formatDate(m.creeLe),
+    dateJour: m.creeLe.toISOString().slice(0, 10),
+  }));
   const modelesBruts =
     user.role === "PARTENAIRE"
       ? []
@@ -102,8 +120,8 @@ export default async function NotificationsPage({ searchParams }: { searchParams
         actif={`/notifications?vue=${vue}`}
         onglets={[
           { href: "/notifications?vue=moi", label: "Pour moi", nombre: aLire || undefined },
-          { href: "/notifications?vue=sms", label: "Journal SMS" },
-          ...(user.role === "PARTENAIRE" ? [] : [{ href: "/notifications?vue=mail", label: "Journal e-mails" }]),
+          ...(user.role === "PARTENAIRE" || voitJournaux ? [{ href: "/notifications?vue=sms", label: "Journal SMS" }] : []),
+          ...(voitJournaux ? [{ href: "/notifications?vue=mail", label: "Journal e-mails" }] : []),
         ]}
       />
 
@@ -169,43 +187,7 @@ export default async function NotificationsPage({ searchParams }: { searchParams
       {vue === "mail" && user.role !== "PARTENAIRE" ? (
         <>
           <Info>Sans serveur d&apos;envoi branché (Paramètres › E-mail), les e-mails sont conservés ici sans être envoyés.</Info>
-          {mails.length === 0 ? (
-            <Vide icone={Mail} titre="Aucun e-mail" texte="Les e-mails partent vers les clients et partenaires qui ont une adresse renseignée." />
-          ) : (
-            <div className="grid gap-2 entree-cascade">
-              {mails.map((mail) => (
-                <article key={mail.id} className="carte py-4 text-sm">
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <p className="flex items-center gap-2 font-semibold">
-                      <Mail size={15} className="text-ink/35" /> {mail.destinataire}
-                      <Badge ton="gris">{mail.type}</Badge>
-                      {mail.pieceJointe ? (
-                        <Badge ton="desk">
-                          <Paperclip size={11} /> {mail.pieceJointe.startsWith("facture") ? "Facture" : "Devis"}
-                        </Badge>
-                      ) : null}
-                    </p>
-                    <p className="flex items-center gap-2 text-xs text-ink/50">
-                      <Badge ton={STATUT[mail.statut]?.ton ?? "gris"}>{STATUT[mail.statut]?.label ?? mail.statut}</Badge>
-                      {formatDate(mail.creeLe)}
-                    </p>
-                  </div>
-                  <details className="mt-2 rounded-xl bg-paper px-3.5 py-2.5">
-                    <summary className="cursor-pointer font-medium text-ink/85">{mail.sujet}</summary>
-                    <p className="mt-2 whitespace-pre-line text-ink/70">{mail.corps}</p>
-                  </details>
-                  {mail.erreur ? <p className="mt-1 text-xs text-cap">{mail.erreur}</p> : null}
-                  {direction && (mail.statut === "ECHEC" || mail.statut === "JOURNAL") ? (
-                    <FormAction action={renvoyerMail.bind(null, mail.id)} succes="E-mail relancé" className="mt-2">
-                      <BoutonEnvoi className="bouton-fantome -ml-2.5 text-xs">
-                        <RotateCcw size={13} /> Renvoyer
-                      </BoutonEnvoi>
-                    </FormAction>
-                  ) : null}
-                </article>
-              ))}
-            </div>
-          )}
+          <ListeCourriers courriers={mails} peutRenvoyer={direction} afficherType />
         </>
       ) : null}
     </section>

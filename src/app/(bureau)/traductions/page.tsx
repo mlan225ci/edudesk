@@ -24,7 +24,8 @@ export default async function TraductionsPage({ searchParams }: { searchParams: 
   const traducteur = peutTraduire(user);
   const { vue = "a-faire", tous } = await searchParams;
   const statut = VUES[vue] ?? "A_FAIRE";
-  const miennes = aLeRole(user, "TRADUCTEUR") && !tous;
+  const voitToutes = aLeRole(user, "CEO", "ADMINISTRATEUR", "ADMINISTRATEUR_SYSTEME", "RESPONSABLE_COMMERCIALE");
+  const miennes = aLeRole(user, "TRADUCTEUR") && !(tous && voitToutes);
   const portee: Prisma.TraductionWhereInput = miennes ? { OR: [{ traducteurId: user.id }, { traducteurId: null }] } : {};
 
   const [traductions, compteurs] = await Promise.all([
@@ -51,7 +52,7 @@ export default async function TraductionsPage({ searchParams }: { searchParams: 
         icone={Languages}
         description="Les documents à traduire, rattachés à leur original dans chaque dossier. Le traducteur dépose la traduction certifiée ici."
         actions={
-          aLeRole(user, "TRADUCTEUR") ? (
+          aLeRole(user, "TRADUCTEUR") && voitToutes ? (
             <Link href={`/traductions?vue=${vue}${tous ? "" : "&tous=1"}`} className="bouton-second">
               {tous ? "Mes traductions" : "Toutes les traductions"}
             </Link>

@@ -1,6 +1,6 @@
 import { prisma } from "@/lib/db";
 import { cleMois, labelMois, nomComplet } from "@/lib/format";
-import { CATEGORIES_DEPENSE, MODES, TYPES_PAIEMENT, labelSource } from "@/lib/labels";
+import { CATEGORIES_DEPENSE, TYPES_PAIEMENT, familleReglement, labelSource } from "@/lib/labels";
 
 export type TypePeriode = "semaine" | "mois" | "trimestre" | "semestre" | "annee";
 
@@ -119,7 +119,7 @@ function regrouper<T>(elements: T[], cle: (element: T) => string, valeur: (eleme
 export async function calculerStatistiques(periode: Periode) {
   const intervalle = { gte: periode.debut, lt: periode.fin };
   const [paiements, depenses, prospects, clients, dossiers, etapes, admissions, visas, devisEmis, devisDecides, traductions, sms, mails, utilisateurs] = await Promise.all([
-    prisma.paiement.findMany({ where: { dateEncaissement: intervalle }, select: { montant: true, type: true, mode: true, dateEncaissement: true } }),
+    prisma.paiement.findMany({ where: { dateEncaissement: intervalle }, select: { montant: true, type: true, mode: true, precision: true, dateEncaissement: true } }),
     prisma.depense.findMany({ where: { date: intervalle }, select: { montant: true, categorie: true, date: true } }),
     prisma.prospect.findMany({ where: { creeLe: intervalle }, select: { source: true, converti: true } }),
     prisma.client.count({ where: { creeLe: intervalle, archiveLe: null } }),
@@ -161,7 +161,10 @@ export async function calculerStatistiques(periode: Periode) {
       resultat: produits - charges,
       nombreEncaissements: paiements.length,
       parType: TYPES_PAIEMENT.map((type) => ({ label: type.label, montant: somme(paiements.filter((p) => p.type === type.value)) })),
-      parMode: MODES.map((mode) => ({ label: mode.label, montant: somme(paiements.filter((p) => p.mode === mode.value)) })),
+      parMode: ["Espèces", "Virement", "Wave", "Orange Money", "Mobile money non ventilé"].map((label) => ({
+        label,
+        montant: somme(paiements.filter((p) => familleReglement(p.mode, p.precision) === label)),
+      })).filter((ligne) => ligne.montant > 0),
       parCategorie: CATEGORIES_DEPENSE.map((categorie) => ({
         label: `${categorie.compte} · ${categorie.label}`,
         montant: somme(depenses.filter((d) => d.categorie === categorie.value)),

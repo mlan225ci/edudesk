@@ -6,7 +6,8 @@ import { revalidatePath } from "next/cache";
 import { prisma } from "@/lib/db";
 import { nomComplet } from "@/lib/format";
 import type { EtatAction } from "@/server/actions";
-import { filtreParRoles, peutTraduire, estLectureSeule } from "@/server/permissions";
+import { aLeRole, filtreParRoles, peutPiece, peutTraduire, estLectureSeule, voitToutLeDossier } from "@/server/permissions";
+import { chargerEtapePourAcces } from "@/server/etape-acces";
 import { requireUser } from "@/server/session";
 
 const EXTENSIONS = /\.(pdf|png|jpe?g|webp|docx?|odt)$/i;
@@ -17,9 +18,15 @@ export async function demanderTraduction(_etat: EtatAction, formData: FormData):
   if (user.role === "PARTENAIRE") return { error: "Action réservée aux collaborateurs." };
   const piece = await prisma.pieceDossier.findUnique({
     where: { id: String(formData.get("pieceId") ?? "") },
-    include: { dossier: { include: { client: true } } },
+    include: { dossier: { include: { client: true } }, etape: true },
   });
   if (!piece) return { error: "Choisissez le document à traduire." };
+  if (piece.etape) {
+    const etapeAcces = await chargerEtapePourAcces(piece.etape.id);
+    if (!etapeAcces || (!peutPiece(user, etapeAcces) && !voitToutLeDossier(user))) {
+      return { error: "Vous ne demandez pas de traduction sur cette étape." };
+    }
+  }
   const langueSource = String(formData.get("langueSource") ?? "").trim();
   const langueCible = String(formData.get("langueCible") ?? "").trim();
   if (!langueSource || !langueCible || langueSource === langueCible) return { error: "Choisissez deux langues différentes." };
@@ -69,7 +76,10 @@ export async function prendreTraduction(id: string) {
   const user = await requireUser();
   if (estLectureSeule(user)) return { error: "Ce profil consulte seulement. Les modifications et les suppressions sont fermées." };
   if (!peutTraduire(user)) return;
-  await prisma.traduction.updateMany({ where: { id, statut: "A_FAIRE" }, data: { statut: "EN_COURS", traducteurId: user.id } });
+  const traduction = await prisma.traduction.findUnique({ where: { id }, select: { id: true, statut: true, traducteurId: true } });
+  if (!traduction || traduction.statut !== "A_FAIRE") return;
+  if (traduction.traducteurId && traduction.traducteurId !== user.id && !voitToutLeDossier(user)) return;
+  await prisma.traduction.update({ where: { id }, data: { statut: "EN_COURS", traducteurId: user.id } });
   revalidatePath("/", "layout");
 }
 
@@ -82,6 +92,9 @@ export async function livrerTraduction(_etat: EtatAction, formData: FormData): P
     include: { piece: true },
   });
   if (!traduction) return { error: "Traduction introuvable." };
+  if (traduction.traducteurId && traduction.traducteurId !== user.id && !voitToutLeDossier(user) && !aLeRole(user, "ADMINISTRATEUR")) {
+    return { error: "Cette traduction est assignée à un autre traducteur." };
+  }
   const fichier = formData.get("fichier");
   if (!(fichier instanceof File) || fichier.size === 0) return { error: "Joignez le fichier traduit." };
   if (fichier.size > 10 * 1024 * 1024) return { error: "Le fichier dépasse 10 Mo." };
@@ -130,6 +143,14 @@ export async function annulerTraduction(id: string) {
   if (user.role === "PARTENAIRE") return;
   const traduction = await prisma.traduction.findUnique({ where: { id }, include: { piece: true } });
   if (!traduction || traduction.statut === "TERMINEE") return;
+  if (
+    traduction.demandeParId !== user.id &&
+    traduction.traducteurId !== user.id &&
+    !voitToutLeDossier(user) &&
+    !aLeRole(user, "ADMINISTRATEUR")
+  ) {
+    return;
+  }
   await prisma.traduction.delete({ where: { id } });
   await prisma.audit.create({
     data: { userId: user.id, action: "TRADUCTION", entite: "Dossier", entiteId: traduction.dossierId, detail: `Demande annulée : ${traduction.piece.libelle}` },

@@ -81,10 +81,13 @@ export async function deposerPieceClient(_etat: EtatDepot, formData: FormData): 
   await prisma.pieceDossier.update({ where: { id: piece.id }, data: { fichierNom: fichier.name, fichierChemin: nom, deposeLe: new Date() } });
   await prisma.audit.create({ data: { action: "PIECE_DEPOSEE_CLIENT", entite: "Dossier", entiteId: dossier.id, detail: piece.libelle } });
 
-  const courante = await prisma.dossierEtape.findFirst({ where: { dossierId: dossier.id, statut: "EN_COURS" }, select: { responsableId: true } });
+  const courante = await prisma.dossierEtape.findFirst({ where: { dossierId: dossier.id, statut: "EN_COURS" }, select: { responsableId: true, deleguesIds: true } });
   const destinataires = new Set<string>();
   if (piece.etape?.responsableId) destinataires.add(piece.etape.responsableId);
   if (courante?.responsableId) destinataires.add(courante.responsableId);
+  for (const id of courante?.deleguesIds?.split(",") ?? []) {
+    if (id.trim()) destinataires.add(id.trim());
+  }
   const assistantes = await prisma.user.findMany({ where: { role: "ASSISTANTE_ADMINISTRATIVE", actif: true }, select: { id: true } });
   assistantes.forEach((user) => destinataires.add(user.id));
   await prisma.notificationInterne.createMany({

@@ -5,13 +5,14 @@ import { redirect } from "next/navigation";
 import type { AcompteExige, EffetIssue, Prisma } from "@prisma/client";
 import { prisma } from "@/lib/db";
 import { ROLES } from "@/lib/labels";
+import { propagerEtapeModeleAuxDossiers } from "@/server/etape-acces";
 import { peutParametrer } from "@/server/permissions";
 import { requireUser } from "@/server/session";
 import type { EtatAction } from "@/server/actions";
 
 type Tx = Prisma.TransactionClient;
 
-const ACOMPTES: AcompteExige[] = ["AUCUN", "DOSSIER", "SCOLARITE", "FRAIS"];
+const ACOMPTES: AcompteExige[] = ["AUCUN", "DOSSIER", "SCOLARITE", "FRAIS", "BASSIN", "INVITATION", "PASSEPORT"];
 const JALONS = ["", "CONTRAT", "DECISION", "DEPART"];
 const EFFETS: EffetIssue[] = ["SUITE", "BOUCLE", "RELANCE"];
 
@@ -146,6 +147,7 @@ export async function creerProcedure(_etat: EtatAction, formData: FormData): Pro
           titre: etape.titre,
           delaiHeures: etape.delaiHeures,
           roles: etape.roles,
+          rolesCloture: etape.rolesCloture,
           acompte: etape.acompte,
           jalon: etape.jalon,
           choixEcole: etape.choixEcole,
@@ -168,6 +170,7 @@ export async function creerProcedure(_etat: EtatAction, formData: FormData): Pro
           titre: etape.titre,
           delaiHeures: etape.delaiHeures,
           roles: etape.roles,
+          rolesCloture: "rolesCloture" in etape ? etape.rolesCloture : null,
           acompte: etape.acompte,
           jalon: etape.jalon,
           choixEcole: etape.choixEcole,
@@ -260,15 +263,43 @@ export async function modifierEtapeModele(_etat: EtatAction, formData: FormData)
   if (!JALONS.includes(jalon) || !ACOMPTES.includes(acompte)) return { error: "Choix invalide." };
   if (jalon === "CONTRAT" && acompte === "AUCUN") acompte = "DOSSIER";
 
+  const rolesTexte = choisis.join(",");
+  // Clôture = exactement les rôles cochés (un rôle retiré perd aussi le droit de clôturer).
+  const rolesCloture = rolesTexte;
+
   await prisma.$transaction(async (tx) => {
     if (jalon === "CONTRAT") {
       await tx.etapeModele.updateMany({ where: { procedureId: etape.procedureId, jalon: "CONTRAT", NOT: { id: etape.id } }, data: { jalon: null } });
     }
     await tx.etapeModele.update({
       where: { id: etape.id },
-      data: { titre, delaiHeures: delaiSaisi.valeur, roles: choisis.join(","), acompte, jalon: jalon || null, choixEcole },
+      data: {
+        titre,
+        delaiHeures: delaiSaisi.valeur,
+        roles: rolesTexte,
+        rolesCloture,
+        acompte,
+        jalon: jalon || null,
+        choixEcole,
+      },
     });
     if (choixEcole) await tx.procedure.update({ where: { id: etape.procedureId }, data: { ecoles: true } });
+
+    // Tout rôle ajouté ici est immédiatement recopié sur les dossiers ouverts de cette procédure.
+    await propagerEtapeModeleAuxDossiers({
+      tx,
+      etapeModeleId: etape.id,
+      procedureId: etape.procedureId,
+      titres: Array.from(new Set([etape.titre, titre].filter(Boolean))),
+      roles: rolesTexte,
+      rolesCloture,
+      delaiHeures: delaiSaisi.valeur,
+      acompte,
+      jalon: jalon || null,
+      choixEcole,
+      titre: titre !== etape.titre ? titre : undefined,
+    });
+
     await nouvelleVersion(tx, etape.procedureId);
   });
   rafraichir();

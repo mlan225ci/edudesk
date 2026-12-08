@@ -13,7 +13,7 @@ import { TYPES_PERIODE, calculerStatistiques, lirePeriode, periodePrecedente, pe
 const EXPORTS = [
   { type: "paiements", label: "Encaissements" },
   { type: "depenses", label: "Dépenses" },
-  { type: "ecritures", label: "Écritures comptables" },
+  { type: "ecritures", label: "Écritures comptables CSV (séparateur : point-virgule)" },
   { type: "dossiers", label: "Dossiers" },
   { type: "clients", label: "Clients" },
   { type: "prospects", label: "Prospects" },
@@ -193,7 +193,7 @@ export default async function RapportsPage({ searchParams }: { searchParams: Pro
               ))}
             </ul>
           </Panneau>
-          <Panneau titre="Exports Excel (CSV)">
+          <Panneau titre="Exports CSV">
             <p className="mb-3 text-sm text-ink/70">Les exports financiers portent sur la période sélectionnée, les listes sur l&apos;ensemble.</p>
             <div className="flex flex-wrap gap-2">
               {EXPORTS.map((item) => (

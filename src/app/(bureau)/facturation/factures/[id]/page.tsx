@@ -6,7 +6,7 @@ import { ArrowLeft, Ban, Banknote, FileDown, Mail, ReceiptText, Send } from "luc
 import { prisma } from "@/lib/db";
 import { etatFacture } from "@/lib/facturation";
 import { formatJour, nomComplet, xof } from "@/lib/format";
-import { MODES, TYPES_PAIEMENT, labelMode } from "@/lib/labels";
+import { MODES, TYPES_PAIEMENT, libelleReglement } from "@/lib/labels";
 import { Formulaire } from "@/components/formulaire";
 import { Tiroir } from "@/components/tiroir";
 import { Badge, Champ, Choix, EnTete, Info, Progression } from "@/components/ui";
@@ -99,11 +99,8 @@ export default async function FacturePage({ params }: { params: Promise<{ id: st
                       ))}
                     </select>
                   </Champ>
-                  <Choix label="Moyen de paiement" name="mode" options={MODES} />
-                  <div className="grid gap-4 sm:grid-cols-2">
-                    <Champ label="Précision"><input className="champ" name="precision" placeholder="Wave ou Orange Money" /></Champ>
-                    <Champ label="N° de reçu"><input className="champ" name="referenceExterne" placeholder="Facultatif" /></Champ>
-                  </div>
+                  <Choix label="Moyen de paiement" name="mode" options={MODES} colonnes={4} />
+                  <Champ label="N° de reçu"><input className="champ" name="referenceExterne" placeholder="Facultatif" /></Champ>
                   <Champ label="Date"><input className="champ" type="date" name="date" required defaultValue={new Date().toISOString().slice(0, 10)} /></Champ>
                 </Formulaire>
               </Tiroir>
@@ -155,7 +152,7 @@ export default async function FacturePage({ params }: { params: Promise<{ id: st
                 {paiements.map((paiement) => (
                   <li key={paiement.id} className="flex items-center justify-between gap-3 rounded-xl bg-paper px-3.5 py-2.5 text-sm">
                     <span className="min-w-0">
-                      <span className="block font-medium">{formatJour(paiement.dateEncaissement)} · {labelMode(paiement.mode)}</span>
+                      <span className="block font-medium">{formatJour(paiement.dateEncaissement)} · {libelleReglement(paiement.mode, paiement.precision)}</span>
                       <span className="block truncate text-xs text-ink/50">
                         {paiement.numero}
                         {paiement.precision ? ` · ${paiement.precision}` : ""}

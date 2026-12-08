@@ -2,11 +2,11 @@ import Link from "next/link";
 import type { LucideIcon } from "lucide-react";
 import { AlarmClock, ArrowRight, CheckCircle2, ListChecks, PhoneCall, Share2 } from "lucide-react";
 import { prisma } from "@/lib/db";
-import { delaiTexte, nomComplet } from "@/lib/format";
+import { cleMois, delaiTexte, labelMois, nomComplet } from "@/lib/format";
 import { aLeDroit } from "@/server/acces";
-import { aLeRole } from "@/server/permissions";
+import { aLeRole, chargeEtape, peutCloturer, peutManipulerTache, peutPiece, rolesDeLEtape, voitDemandesVisuel, voitPlanSocial, type SessionUser } from "@/server/permissions";
 import { requireUser } from "@/server/session";
-import { Avatar, Badge, EnTete, Vide } from "@/components/ui";
+import { Avatar, Badge, EnTete, Info, Vide } from "@/components/ui";
 import type { Ton } from "@/components/ui";
 
 export const metadata = { title: "Mes missions" };
@@ -20,6 +20,9 @@ export default async function MissionsPage() {
         <Link href="/dossiers" className="bouton w-fit">
           Voir mes clients <ArrowRight size={16} />
         </Link>
+        <Link href="/calendrier-tiktok" className="bouton-second w-fit">
+          Calendrier TikTok <ArrowRight size={16} />
+        </Link>
       </section>
     );
   }
@@ -29,9 +32,21 @@ export default async function MissionsPage() {
   const voitRappels = await aLeDroit(user, "prospects");
   const [etapes, relances] = await Promise.all([
     prisma.dossierEtape.findMany({
-      where: { statut: "EN_COURS", responsableId: user.id },
-      include: { dossier: { include: { client: true, procedure: true } }, taches: true, pieces: true },
-    }),
+      where: { statut: "EN_COURS", dossier: { archiveLe: null } },
+      include: {
+        etapeModele: { select: { roles: true, rolesCloture: true } },
+        dossier: { include: { client: true, procedure: true } },
+        taches: true,
+        pieces: true,
+      },
+    }).then((lignes) =>
+      lignes.filter(
+        (etape) =>
+          etape.responsableId === user.id ||
+          Boolean(etape.deleguesIds && etape.deleguesIds.split(",").includes(user.id)) ||
+          chargeEtape(user, rolesDeLEtape(etape)),
+      ),
+    ),
     voitRappels
       ? prisma.prospect.findMany({
           where: {
@@ -46,20 +61,24 @@ export default async function MissionsPage() {
       : Promise.resolve([]),
   ]);
   const maintenant = Date.now();
+  const dans24h = maintenant + 24 * 60 * 60 * 1000;
   const parEcheance = (a: { limiteLe: Date | null }, b: { limiteLe: Date | null }) =>
     (a.limiteLe?.getTime() ?? Number.MAX_SAFE_INTEGER) - (b.limiteLe?.getTime() ?? Number.MAX_SAFE_INTEGER);
-  const enRetard = etapes.filter((etape) => etape.limiteLe != null && etape.limiteLe.getTime() < maintenant).sort(parEcheance);
-  const aTraiter = etapes.filter((etape) => etape.limiteLe == null || etape.limiteLe.getTime() >= maintenant).sort(parEcheance);
+  const missions = etapes.flatMap((etape) => tachesOuvertes(etape, user));
+  const enRetard = missions.filter((mission) => mission.limiteLe != null && mission.limiteLe.getTime() < maintenant).sort(parEcheance);
+  const aRappeler = missions.filter((mission) => mission.limiteLe != null && mission.limiteLe.getTime() >= maintenant && mission.limiteLe.getTime() <= dans24h).sort(parEcheance);
+  const aTraiter = missions.filter((mission) => mission.limiteLe == null || mission.limiteLe.getTime() > dans24h).sort(parEcheance);
 
-  if (etapes.length === 0 && relances.length === 0) {
+  if (missions.length === 0 && relances.length === 0) {
     return (
       <section className="grid gap-8">
         <EnTete
           titre="Mes missions"
           icone={ListChecks}
-          description="Les étapes qui vous sont confiées, rangées par urgence. Ouvrez une carte pour la traiter dans le dossier."
+          description="Vos tâches encore ouvertes, sur les étapes en cours. Une tâche déjà faite n'apparaît plus."
         />
-        <Vide icone={CheckCircle2} titre="Tout est à jour" texte="Aucune étape ne vous est confiée pour le moment. Les nouvelles missions apparaîtront ici et par SMS." />
+        <MissionSociale user={user} />
+        <Vide icone={CheckCircle2} titre="Tout est à jour" texte="Aucune tâche ne vous est confiée pour le moment. Les nouvelles missions apparaîtront ici." />
       </section>
     );
   }
@@ -69,39 +88,44 @@ export default async function MissionsPage() {
       <EnTete
         titre="Mes missions"
         icone={ListChecks}
-        description="Les étapes qui vous sont confiées, rangées par urgence. Ouvrez une carte pour la traiter dans le dossier."
+        description="Vos tâches encore ouvertes, sur les étapes en cours. Une tâche déjà faite n'apparaît plus."
         actions={
           <div className="flex gap-2">
-            <Badge ton="mission" point>{etapes.length} en cours</Badge>
+            <Badge ton="mission" point>{missions.length} à faire</Badge>
             {enRetard.length ? <Badge ton="cap" point>{enRetard.length} en retard</Badge> : null}
           </div>
         }
       />
 
-      <div className={`grid items-start gap-4 ${voitRappels ? "lg:grid-cols-3" : "lg:grid-cols-2"}`}>
+      <MissionSociale user={user} />
+
+      <div className="grid items-start gap-4 lg:grid-cols-3">
         <Colonne titre="En retard" icone={AlarmClock} ton="cap" compte={enRetard.length} vide="Aucun retard.">
-          {enRetard.map((etape) => (
-            <CarteEtape key={etape.id} etape={etape} maintenant={maintenant} />
+          {enRetard.map((mission) => (
+            <CarteTache key={mission.id} mission={mission} maintenant={maintenant} />
           ))}
         </Colonne>
         <Colonne titre="À traiter" icone={ListChecks} ton="mission" compte={aTraiter.length} vide="Rien à traiter pour le moment.">
-          {aTraiter.map((etape) => (
-            <CarteEtape key={etape.id} etape={etape} maintenant={maintenant} />
+          {aTraiter.map((mission) => (
+            <CarteTache key={mission.id} mission={mission} maintenant={maintenant} />
           ))}
         </Colonne>
-        {voitRappels ? (
-          <Colonne titre="À rappeler" icone={PhoneCall} ton="edu" compte={relances.length} vide="Aucun rappel aujourd'hui.">
-            {relances.map((prospect) => (
-              <Link key={prospect.id} href={`/prospects/${prospect.id}`} className="carte carte-lien flex items-center gap-3 py-3.5">
-                <Avatar prenom={prospect.prenom} nom={prospect.nom} />
-                <div className="min-w-0">
-                  <p className="truncate font-semibold">{nomComplet(prospect)}</p>
-                  <p className="text-xs text-ink/50">{prospect.telephone}</p>
-                </div>
-              </Link>
-            ))}
-          </Colonne>
-        ) : null}
+        <Colonne titre="À rappeler" icone={PhoneCall} ton="edu" compte={aRappeler.length + relances.length} vide="Aucun rappel dans les 24 heures.">
+          {aRappeler.map((mission) => (
+            <CarteTache key={mission.id} mission={mission} maintenant={maintenant} />
+          ))}
+          {voitRappels
+            ? relances.map((prospect) => (
+                <Link key={prospect.id} href={`/prospects/${prospect.id}`} className="carte carte-lien flex items-center gap-3 py-3.5">
+                  <Avatar prenom={prospect.prenom} nom={prospect.nom} />
+                  <div className="min-w-0">
+                    <p className="truncate font-semibold">{nomComplet(prospect)}</p>
+                    <p className="text-xs text-ink/50">{prospect.telephone}</p>
+                  </div>
+                </Link>
+              ))
+            : null}
+        </Colonne>
       </div>
     </section>
   );
@@ -139,53 +163,81 @@ function Colonne({
   );
 }
 
-function CarteEtape({
-  etape,
-  maintenant,
-}: {
+type Mission = {
+  id: string;
+  libelle: string;
+  etape: string;
+  limiteLe: Date | null;
+  delegation: boolean;
+  dossierId: string;
+  reference: string;
+  destination: string;
+  client: { prenom: string; nom: string };
+};
+
+function tachesOuvertes(
   etape: {
     id: string;
     titre: string;
     limiteLe: Date | null;
     delegation: boolean;
-    taches: { faite: boolean }[];
-    pieces: { recue: boolean }[];
+    responsableId: string | null;
+    deleguesIds?: string | null;
+    roles: string;
+    etapeModele?: { roles?: string | null; rolesCloture?: string | null } | null;
+    taches: { id: string; libelle: string; faite: boolean; obligatoire: boolean }[];
+    pieces: { id: string; libelle: string; recue: boolean; obligatoire: boolean }[];
     dossier: { id: string; reference: string; client: { prenom: string; nom: string }; procedure: { destination: string } };
+  },
+  user: SessionUser,
+): Mission[] {
+  const base = {
+    etape: etape.titre,
+    limiteLe: etape.limiteLe,
+    delegation: etape.delegation,
+    dossierId: etape.dossier.id,
+    reference: etape.dossier.reference,
+    destination: etape.dossier.procedure.destination,
+    client: etape.dossier.client,
   };
-  maintenant: number;
-}) {
-  const retard = etape.limiteLe != null && etape.limiteLe.getTime() < maintenant;
-  const faites = etape.taches.filter((tache) => tache.faite).length + etape.pieces.filter((piece) => piece.recue).length;
-  const total = etape.taches.length + etape.pieces.length;
-  const ratio = total ? Math.round((faites / total) * 100) : 0;
+  const peutTaches = peutManipulerTache(user, etape);
+  const ouvertes = [
+    ...(peutTaches
+      ? etape.taches.filter((tache) => !tache.faite).map((tache) => ({ ...base, id: tache.id, libelle: tache.libelle }))
+      : []),
+    ...(peutPiece(user, etape)
+      ? etape.pieces.filter((piece) => piece.obligatoire && !piece.recue).map((piece) => ({ ...base, id: piece.id, libelle: piece.libelle }))
+      : []),
+  ];
+  if (ouvertes.length > 0) return ouvertes;
+  if (peutCloturer(user, etape)) {
+    return [{ ...base, id: `cloture-${etape.id}`, libelle: "Clôturer l'étape" }];
+  }
+  return [];
+}
+
+function CarteTache({ mission, maintenant }: { mission: Mission; maintenant: number }) {
+  const retard = mission.limiteLe != null && mission.limiteLe.getTime() < maintenant;
+  const rappel = mission.limiteLe != null && !retard && mission.limiteLe.getTime() <= maintenant + 24 * 60 * 60 * 1000;
   return (
     <Link
-      href={`/dossiers/${etape.dossier.id}`}
-      className={`carte carte-lien group relative block overflow-hidden border-l-4 ${retard ? "border-l-cap" : etape.delegation ? "border-l-deleg" : "border-l-mission"}`}
+      href={`/dossiers/${mission.dossierId}`}
+      className={`carte carte-lien group relative block overflow-hidden border-l-4 ${retard ? "border-l-cap" : rappel ? "border-l-edu" : mission.delegation ? "border-l-deleg" : "border-l-mission"}`}
     >
       <div className="flex items-start justify-between gap-3">
         <div className="flex min-w-0 items-center gap-3">
-          <Avatar prenom={etape.dossier.client.prenom} nom={etape.dossier.client.nom} />
+          <Avatar prenom={mission.client.prenom} nom={mission.client.nom} />
           <div className="min-w-0">
-            <p className="truncate font-semibold">{nomComplet(etape.dossier.client)}</p>
-            <p className="truncate text-xs text-ink/50">{etape.dossier.reference} · {etape.dossier.procedure.destination}</p>
+            <p className="truncate font-semibold">{nomComplet(mission.client)}</p>
+            <p className="truncate text-xs text-ink/50">{mission.reference} · {mission.destination}</p>
           </div>
         </div>
-        {retard ? (
-          <Badge ton="cap"><AlarmClock size={12} /> {delaiTexte(etape.limiteLe)}</Badge>
-        ) : (
-          <Badge ton="gris">{delaiTexte(etape.limiteLe)}</Badge>
-        )}
+        <Badge ton={retard ? "cap" : "gris"}>{delaiTexte(mission.limiteLe)}</Badge>
       </div>
-      <p className="mt-4 text-[15px] font-semibold">{etape.titre}</p>
-      <div className="mt-3 flex items-center gap-3">
-        <div className="h-1.5 flex-1 overflow-hidden rounded-full bg-ink/[0.06]">
-          <div className="h-full origin-left animate-pousse rounded-full bg-desk" style={{ width: `${ratio}%` }} />
-        </div>
-        <span className="text-xs font-medium text-ink/50">{faites}/{total} éléments</span>
-      </div>
-      <div className="mt-4 flex items-center justify-between text-xs">
-        {etape.delegation ? (
+      <p className="mt-4 text-[15px] font-semibold">{mission.libelle}</p>
+      <p className="mt-1 text-xs text-ink/50">{mission.etape}</p>
+      <div className="mt-3 flex items-center justify-between text-xs">
+        {mission.delegation ? (
           <span className="inline-flex items-center gap-1 font-semibold text-deleg"><Share2 size={13} /> Délégation</span>
         ) : (
           <span />
@@ -195,5 +247,26 @@ function CarteEtape({
         </span>
       </div>
     </Link>
+  );
+}
+
+async function MissionSociale({ user }: { user: SessionUser }) {
+  const plan = voitPlanSocial(user);
+  const mois = cleMois(new Date());
+  const manquant = plan ? (await prisma.publicationSociale.count({ where: { nature: "EDITORIAL", mois } })) === 0 : false;
+  return (
+    <article className="carte grid gap-3">
+      <h2 className="flex items-center gap-2 font-bold"><Share2 size={18} /> {plan ? "Mission social media" : "Calendrier TikTok"}</h2>
+      {plan ? <p className="text-sm text-ink/60">Calendrier du mois, visuels de la semaine, publications et rapport. Le calendrier TikTok reste visible par toute l'équipe.</p> : null}
+      {manquant ? <Info>Alerte : le calendrier éditorial de {labelMois(new Date(), true)} n'est pas encore préparé.</Info> : null}
+      <div className="flex flex-wrap gap-2">
+        {plan ? <Link className="bouton-second" href={`/social?vue=editorial&mois=${mois}`}>Calendrier</Link> : null}
+        {plan ? <Link className="bouton-second" href={`/social?vue=visuels&mois=${mois}`}>Visuels</Link> : null}
+        {plan ? <Link className="bouton-second" href={`/social?vue=publications&mois=${mois}`}>Publications</Link> : null}
+        {plan ? <Link className="bouton-second" href={`/social?vue=statistiques&mois=${mois}`}>Rapport du mois</Link> : null}
+        {voitDemandesVisuel(user) ? <Link className="bouton-second" href="/social?vue=demandes">Demandes de visuels</Link> : null}
+        <Link className="bouton-second" href="/calendrier-tiktok">Calendrier TikTok</Link>
+      </div>
+    </article>
   );
 }

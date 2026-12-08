@@ -6,13 +6,15 @@ import { prisma } from "@/lib/db";
 import { formatJour, nomComplet, xof } from "@/lib/format";
 import { STATUTS, TON_STATUT } from "@/lib/labels";
 import { archiverClient, attribuerClient, modifierClient, ouvrirDossier, restaurerClient } from "@/server/actions";
+import { basculerAnnonces, fusionnerClients } from "@/server/suite-actions";
 import { textesCourrier } from "@/server/communication-actions";
 import { EcrireCourrier } from "@/components/courrier";
 import { Journal } from "@/components/journal";
 import { lireJournal } from "@/server/historique";
 import { lireModules } from "@/server/modules";
 import { ouvrirGroupeClient } from "@/server/groupes-actions";
-import { aLeRole, filtreParRoles, peutArchiverClient, peutAttribuerClient, peutCreerClient, peutHistorique, voitArchives, voitFinance } from "@/server/permissions";
+import { filtreParRoles, peutArchiverClient, peutAttribuerClient, peutCreerClient, peutHistorique, peutSupprimerClient, voitArchives, voitFinance } from "@/server/permissions";
+import { assurerNumerosClients } from "@/server/numeros";
 import { requireUser } from "@/server/session";
 import { ChampsClient } from "@/components/champs-client";
 import { ListeDocuments, type DocumentVue } from "@/components/documents";
@@ -29,6 +31,7 @@ export async function generateMetadata({ params }: { params: Promise<{ id: strin
 export default async function ClientPage({ params }: { params: Promise<{ id: string }> }) {
   const user = await requireUser();
   const { id } = await params;
+  await assurerNumerosClients();
   const client = await prisma.client.findUnique({
     where: { id },
     include: {
@@ -45,13 +48,6 @@ export default async function ClientPage({ params }: { params: Promise<{ id: str
   if (!client) notFound();
   if (client.archiveLe && !voitArchives(user)) notFound();
   if (user.role === "PARTENAIRE" && client.partenaireId !== user.partenaireId) notFound();
-  if (
-    aLeRole(user, "COMMERCIAL") &&
-    !aLeRole(user, "CEO", "ADMINISTRATEUR", "RESPONSABLE_COMMERCIALE") &&
-    client.responsableId !== user.id
-  ) {
-    notFound();
-  }
 
   const collaborateur = user.role !== "PARTENAIRE";
   const creation = peutCreerClient(user);
@@ -67,6 +63,14 @@ export default async function ClientPage({ params }: { params: Promise<{ id: str
         })
       : [],
   ]);
+  const autres = peutSupprimerClient(user) && !client.archiveLe
+    ? await prisma.client.findMany({
+        where: { archiveLe: null, id: { not: client.id } },
+        select: { id: true, prenom: true, nom: true, numero: true },
+        orderBy: [{ nom: "asc" }, { prenom: "asc" }],
+        take: 300,
+      })
+    : [];
   const pieces = collaborateur
     ? await prisma.pieceDossier.findMany({
         where: { dossier: { clientId: client.id }, recue: true, reportee: false },
@@ -119,7 +123,7 @@ export default async function ClientPage({ params }: { params: Promise<{ id: str
         <div className="px-5 pt-5 pb-5">
           <div className="flex flex-wrap items-center justify-between gap-3">
             <p className="text-sm text-ink/55">
-              Client depuis le {formatJour(client.creeLe)}
+              N° {client.numero ?? "—"} · client depuis le {formatJour(client.creeLe)}
               {client.convertiLe ? ` · devenu client le ${formatJour(client.convertiLe)}${auteurConversion ? ` grâce à ${nomComplet(auteurConversion)}` : ""}` : ""}
             </p>
             <div className="flex flex-wrap gap-2">
@@ -172,6 +176,27 @@ export default async function ClientPage({ params }: { params: Promise<{ id: str
                   <button className="bouton-danger" type="submit"><Archive size={15} /> Archiver</button>
                 </FormAction>
               )
+            ) : null}
+            {peutSupprimerClient(user) && !client.archiveLe && autres.length ? (
+              <Tiroir label="Fusionner" variante="second" titre="Fusionner un doublon" description="Les dossiers et les paiements de la fiche choisie sont rattachés à ce client. La fiche en double est archivée, rien n'est effacé.">
+                <Formulaire action={fusionnerClients} submit="Fusionner dans cette fiche" succes="Clients fusionnés" className="grid gap-4">
+                  <input type="hidden" name="cibleId" value={client.id} />
+                  <Champ label="Fiche à absorber">
+                    <select className="champ" name="sourceId" required>
+                      <option value="">Choisir</option>
+                      {autres.map((autre) => <option key={autre.id} value={autre.id}>{autre.nom} {autre.prenom}{autre.numero ? ` · ${autre.numero}` : ""}</option>)}
+                    </select>
+                  </Champ>
+                </Formulaire>
+              </Tiroir>
+            ) : null}
+            {collaborateur && !client.archiveLe ? (
+              <FormAction action={basculerAnnonces} succes={client.smsAnnonces ? "Retiré des annonces" : "Remis dans les annonces"}>
+                <input type="hidden" name="id" value={client.id} />
+                <input type="hidden" name="cible" value="client" />
+                <input type="hidden" name="smsAnnonces" value={client.smsAnnonces ? "0" : "1"} />
+                <button className="bouton-fantome" type="submit">{client.smsAnnonces ? "Retirer des annonces SMS" : "Autoriser les annonces SMS"}</button>
+              </FormAction>
             ) : null}
             {collaborateur && !client.archiveLe ? (
               <Tiroir label="Modifier" variante="second" icone={<Pencil size={15} />} titre="Modifier le client">

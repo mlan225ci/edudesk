@@ -69,12 +69,17 @@ enum ModePaiement {
   ESPECES
   VIREMENT
   MOBILE_MONEY
+  WAVE
+  ORANGE_MONEY
 }
 
 enum TypePaiement {
   ACOMPTE_DOSSIER
   ACOMPTE_SCOLARITE
   FRAIS
+  HONORAIRES_BASSIN
+  HONORAIRES_INVITATION
+  DEPOT_PASSEPORT
   AUTRE
 }
 
@@ -102,6 +107,9 @@ enum AcompteExige {
   DOSSIER
   SCOLARITE
   FRAIS
+  BASSIN
+  INVITATION
+  PASSEPORT
 }
 
 enum CategorieDepense {
@@ -115,7 +123,10 @@ enum CategorieDepense {
   FRAIS_CONSULAIRES
   COMMISSION
   FRAIS_BANCAIRES
+  FRAIS_WAVE
+  FRAIS_ORANGE
   IMPOTS
+  CHARGES_SOCIALES
   AUTRE
 }
 
@@ -130,6 +141,8 @@ enum TypeConge {
   CONGE
   MALADIE
   PERMISSION
+  FORMATION
+  DEPLACEMENT
 }
 
 enum StatutConge {
@@ -174,6 +187,13 @@ model User {
   messagesGroupe  MessageGroupe[]
   acces           AccesCompte[]
   clientsSuivis   Client[] @relation("clientsSuivis")
+  poste           Poste?
+  pointages       Pointage[]
+  sanctions       Sanction[]
+  notifPopup      Boolean   @default(true)
+  notifEmail      Boolean   @default(true)
+  notifSms        Boolean   @default(true)
+  sessions        SessionParticipant[]
 }
 
 model AccesRole {
@@ -199,6 +219,8 @@ model Partenaire {
   type       String
   telephone  String
   email      String?
+  convention String?
+  statut     String     @default("Actif")
   utilisateurs User[]
   clients    Client[]
   prospects  Prospect[]
@@ -217,8 +239,18 @@ model Prospect {
   notes        String?
   etape        EtapePipeline  @default(CONTACT)
   activiteLe   DateTime       @default(now())
-  relanceLe    DateTime?
-  converti     Boolean        @default(false)
+  relanceLe      DateTime?
+  procedureId    String?
+  procedure      Procedure?     @relation(fields: [procedureId], references: [id])
+  devisMontant   Int?
+  devisLe        DateTime?
+  devisParId     String?
+  acompteMontant Int?
+  acompteMode    ModePaiement?
+  acompteLe      DateTime?
+  acompteParId   String?
+  converti       Boolean        @default(false)
+  smsAnnonces  Boolean        @default(true)
   clientId     String?
   creeParId    String
   creeLe       DateTime       @default(now())
@@ -248,6 +280,8 @@ model Client {
   responsable      User?       @relation("clientsSuivis", fields: [responsableId], references: [id])
   archiveLe        DateTime?
   archiveParId     String?
+  smsAnnonces      Boolean     @default(true)
+  numero           Int?        @unique
   creeLe           DateTime    @default(now())
   dossiers         Dossier[]
   paiements        Paiement[]
@@ -289,6 +323,7 @@ model Procedure {
   ecoles        Boolean       @default(false)
   etapes        EtapeModele[]
   dossiers      Dossier[]
+  prospects     Prospect[]
 }
 
 model EtapeModele {
@@ -298,13 +333,15 @@ model EtapeModele {
   rang        Int
   titre       String
   delaiHeures Int?
-  roles       String
-  acompte     AcompteExige   @default(AUCUN)
-  jalon       String?
-  choixEcole  Boolean        @default(false)
-  taches      TacheModele[]
-  pieces      PieceModele[]
-  issues      IssueModele[]
+  roles        String
+  rolesCloture String?
+  acompte      AcompteExige   @default(AUCUN)
+  jalon        String?
+  choixEcole   Boolean        @default(false)
+  taches         TacheModele[]
+  pieces         PieceModele[]
+  issues         IssueModele[]
+  dossiersEtapes DossierEtape[]
 
   @@unique([procedureId, rang])
 }
@@ -350,9 +387,23 @@ model Dossier {
   dossierOrigineId       String?
   alerteSansResponsable  Boolean        @default(false)
   montantConvenu         Int?
+  fraisProcedureXof      Int?
+  honorairesXof          Int?
+  acomptePrevuXof        Int?
+  tcfPretEtapeSuivante   Boolean        @default(false)
+  evaluationTcfStatut    String?
+  observationAssistante  String?
+  observationAssistanteParId String?
+  observationAssistanteLe DateTime?
   attentePieces          Boolean        @default(false)
   contratSigneLe         DateTime?
   contratSigneParId      String?
+  rdvVideoLe             DateTime?
+  ecoleAdmission         String?
+  alerteRdvVideo         Boolean        @default(false)
+  pointsCandidat         Int?
+  archiveLe              DateTime?
+  archiveParId           String?
   etapes                 DossierEtape[]
   pieces                 PieceDossier[]
   paiements              Paiement[]
@@ -360,6 +411,7 @@ model Dossier {
   candidatures           Candidature[]
   devis                  Devis[]
   traductions            Traduction[]
+  liens                  LienEcheance[]
 
   @@index([statut])
 }
@@ -420,9 +472,11 @@ model DossierEtape {
   dossierId      String
   dossier        Dossier        @relation(fields: [dossierId], references: [id], onDelete: Cascade)
   etapeModeleId  String?
+  etapeModele    EtapeModele?   @relation(fields: [etapeModeleId], references: [id], onDelete: SetNull)
   rang           Int
   titre          String
   roles          String
+  rolesCloture   String?
   acompte        AcompteExige   @default(AUCUN)
   jalon          String?
   choixEcole     Boolean        @default(false)
@@ -433,9 +487,15 @@ model DossierEtape {
   clotureLe      DateTime?
   responsableId  String?
   delegation     Boolean        @default(false)
+  videoLien      String?
+  videoLimiteLe  DateTime?
+  deleguesIds    String?
   observation    String?
-  alerteJ1       Boolean        @default(false)
-  alerteRetard   Boolean        @default(false)
+  statutVideo    String?
+  precisionVideo String?
+  alerteJ1         Boolean        @default(false)
+  alerteRetard     Boolean        @default(false)
+  alerteMiParcours Boolean        @default(false)
   taches         TacheDossier[]
   pieces         PieceDossier[]
   issues         DossierIssue[]
@@ -443,6 +503,7 @@ model DossierEtape {
   @@index([dossierId, rang])
   @@index([responsableId, statut])
   @@index([limiteLe])
+  @@index([etapeModeleId])
 }
 
 model DossierIssue {
@@ -540,6 +601,7 @@ model Facture {
   libelle         String
   lignes          Json?
   montant         Int
+  rectificatif    Boolean    @default(false)
   echeanceLe      DateTime?
   conditions      String?
   annuleeLe       DateTime?
@@ -577,7 +639,8 @@ model Depense {
   categorie    CategorieDepense
   libelle      String
   montant      Int
-  mode         ModePaiement
+  mode         ModePaiement?
+  aPayer       Boolean          @default(false)
   fournisseur  String?
   reference    String?
   partenaireId String?
@@ -585,6 +648,7 @@ model Depense {
   saisiParId   String
   creeLe       DateTime         @default(now())
   ecritures    Ecriture[]
+  demande      DemandeFonds?
 
   @@index([date])
   @@index([categorie])
@@ -601,7 +665,83 @@ model Materiel {
   localisation String?
   affecteAId   String?
   affecteA     User?        @relation(fields: [affecteAId], references: [id])
+  ajouteParId  String?
   creeLe       DateTime     @default(now())
+}
+
+model Poste {
+  id           String    @id @default(cuid())
+  libelle      String
+  userId       String?   @unique
+  user         User?     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  embaucheLe       DateTime?
+  contratFinLe     DateTime?
+  contratPdfNom    String?
+  contratPdfChemin String?
+  creeLe           DateTime  @default(now())
+}
+
+model Pointage {
+  id         String   @id @default(cuid())
+  userId     String
+  user       User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  jour       DateTime
+  arrivee    String?
+  pauseDebut String?
+  pauseFin   String?
+  depart     String?
+  motif      String?
+
+  @@unique([userId, jour])
+  @@index([jour])
+}
+
+model Ferie {
+  id      String   @id @default(cuid())
+  jour    DateTime @unique
+  libelle String
+  creeLe  DateTime @default(now())
+}
+
+model Reunion {
+  id        String    @id @default(cuid())
+  titre     String
+  texte     String
+  jour       DateTime?
+  heureDebut String?
+  heureFin   String?
+  lien       String?
+  statut     String    @default("A_VENIR")
+  auteurId   String
+  auteurNom String
+  creeLe    DateTime  @default(now())
+
+  @@index([creeLe])
+}
+
+model ObservationRh {
+  id        String   @id @default(cuid())
+  texte     String
+  cibleId   String?
+  cibleNom  String
+  auteurId  String
+  auteurNom String
+  creeLe    DateTime @default(now())
+
+  @@index([creeLe])
+}
+
+model Sanction {
+  id        String   @id @default(cuid())
+  userId    String
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  motif     String
+  jour      DateTime
+  auteurNom String
+  creeLe    DateTime @default(now())
+
+  @@index([userId])
+  @@index([jour])
 }
 
 model Conge {
@@ -612,6 +752,8 @@ model Conge {
   debut       DateTime
   fin         DateTime
   motif       String?
+  precision   String?
+  observation String?
   statut      StatutConge @default(DEMANDE)
   traiteParId String?
   creeLe      DateTime    @default(now())
@@ -720,9 +862,25 @@ model Message {
   reponseAId    String?
   reponseA      Message?  @relation("reponses", fields: [reponseAId], references: [id], onDelete: SetNull)
   reponses      Message[] @relation("reponses")
+  modifieLe     DateTime?
+  supprimeLe    DateTime?
+  versions      VersionMessage[]
 
   @@index([aId, lu])
   @@index([deId, aId, creeLe])
+}
+
+/** Trace conservée à chaque modification ou suppression : ancien texte, date et auteur de l'action. */
+model VersionMessage {
+  id        String   @id @default(cuid())
+  messageId String
+  message   Message  @relation(fields: [messageId], references: [id], onDelete: Cascade)
+  action    String
+  texte     String
+  auteurId  String
+  creeLe    DateTime @default(now())
+
+  @@index([messageId, creeLe])
 }
 
 model NotificationSms {
@@ -822,4 +980,172 @@ model Parametre {
 model Compteur {
   cle    String @id
   valeur Int    @default(0)
+}
+
+model PublicationSociale {
+  id         String    @id @default(cuid())
+  nature     String
+  mois       String
+  reseau     String?
+  titre      String
+  detail     String?
+  priorite   String    @default("NORMALE")
+  statut     String    @default("A_TRAITER")
+  echeanceLe DateTime?
+  auteurId   String
+  auteurNom  String
+  creeLe     DateTime  @default(now())
+
+  @@index([mois, nature])
+}
+
+model CreneauTiktok {
+  id        String   @id @default(cuid())
+  semaine   DateTime
+  jour      String
+  heure     String
+  sujet     String
+  auteurId  String
+  auteurNom String
+  creeLe    DateTime @default(now())
+
+  @@unique([semaine, jour, heure])
+}
+
+model DemandeDepannage {
+  id        String   @id @default(cuid())
+  type      String
+  detail    String
+  statut    String   @default("A_TRAITER")
+  urgence   String   @default("NORMALE")
+  precision String?
+  auteurId  String
+  auteurNom String
+  creeLe    DateTime @default(now())
+
+  @@index([auteurId])
+}
+
+model DemandeVisuel {
+  id         String   @id @default(cuid())
+  format     String
+  objectif   String
+  detail     String?
+  echeanceLe DateTime
+  statut     String   @default("A_TRAITER")
+  auteurId   String
+  auteurNom  String
+  creeLe     DateTime @default(now())
+
+  @@index([auteurId])
+}
+
+model DemandeFonds {
+  id            String   @id @default(cuid())
+  motif         String
+  montantXof    Int
+  statut        String   @default("EN_ATTENTE")
+  motifDecision String?
+  auteurId      String
+  auteurNom     String
+  decideParId   String?
+  decideParNom  String?
+  depenseId     String?  @unique
+  depense       Depense? @relation(fields: [depenseId], references: [id], onDelete: SetNull)
+  creeLe        DateTime @default(now())
+
+  @@index([auteurId])
+}
+
+model LienEcheance {
+  id            String   @id @default(cuid())
+  dossierId     String
+  dossier       Dossier  @relation(fields: [dossierId], references: [id], onDelete: Cascade)
+  code          String
+  url           String
+  echeanceLe    DateTime
+  alerteEnvoyee Boolean  @default(false)
+
+  @@unique([dossierId, code])
+  @@index([echeanceLe])
+}
+
+model Logement {
+  id         String   @id @default(cuid())
+  nom        String
+  ville      String?
+  type       String?
+  loyerXof   Int?
+  contactNom String?
+  telephone  String?
+  notes      String?
+  actif      Boolean  @default(true)
+  creeLe     DateTime @default(now())
+}
+
+model ObjectifCommercial {
+  id          String @id @default(cuid())
+  mois        String
+  userId      String @default("")
+  prospects   Int    @default(0)
+  conversions Int    @default(0)
+  caXof       Int    @default(0)
+  dossiers    Int    @default(0)
+
+  @@unique([mois, userId])
+}
+
+model SessionFormation {
+  id           String               @id @default(cuid())
+  theme        String
+  formateur    String
+  jour         DateTime
+  detail       String?
+  categorie    String               @default("FORMATION")
+  observations String?
+  creeParId    String
+  creeLe       DateTime             @default(now())
+  participants SessionParticipant[]
+  supports     SupportFormation[]
+
+  @@index([jour])
+}
+
+model SessionParticipant {
+  sessionId String
+  session   SessionFormation @relation(fields: [sessionId], references: [id], onDelete: Cascade)
+  userId    String
+  user      User             @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@id([sessionId, userId])
+  @@index([userId])
+}
+
+model SupportFormation {
+  id        String           @id @default(cuid())
+  sessionId String
+  session   SessionFormation @relation(fields: [sessionId], references: [id], onDelete: Cascade)
+  nom       String
+  chemin    String
+}
+
+model StatReseau {
+  id           String @id @default(cuid())
+  mois         String
+  reseau       String
+  abonnes      Int    @default(0)
+  portee       Int    @default(0)
+  interactions Int    @default(0)
+
+  @@unique([mois, reseau])
+}
+
+model EnvoiGroupe {
+  id        String   @id @default(cuid())
+  segment   String
+  texte     String
+  nombre    Int
+  auteurId  String
+  auteurNom String
+  creeLe    DateTime @default(now())
 }

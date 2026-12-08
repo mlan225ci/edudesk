@@ -1,7 +1,7 @@
 import { redirect } from "next/navigation";
 import { BookOpen } from "lucide-react";
 import { prisma } from "@/lib/db";
-import { CATEGORIES_DEPENSE, COMPTES, MODES } from "@/lib/labels";
+import { CATEGORIES_DEPENSE, COMPTES, JOURNAUX, MODES } from "@/lib/labels";
 import { EnTete, Info } from "@/components/ui";
 import { peutParametrer } from "@/server/permissions";
 import { requireUser } from "@/server/session";
@@ -74,6 +74,27 @@ export default async function ParametresComptabilitePage() {
                   <tr key={mode.value}>
                     <td className="!pl-5">{mode.label}</td>
                     <td className="!pr-5"><Compte numero={mode.compte} /></td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </article>
+
+          <article className="carte overflow-x-auto p-0">
+            <h2 className="px-5 pt-4 font-semibold">Journaux</h2>
+            <p className="px-5 text-xs text-ink/50">Les salaires, les impôts et les charges fiscales et sociales passent en OD. Un virement passe en BQ, Wave en MNE WAVE, Orange Money en MNE ORANGE.</p>
+            <table className="tableau mt-2">
+              <thead>
+                <tr>
+                  <th className="!pl-5">Code</th>
+                  <th className="!pr-5">Journal</th>
+                </tr>
+              </thead>
+              <tbody>
+                {Object.entries(JOURNAUX).map(([code, libelle]) => (
+                  <tr key={code}>
+                    <td className="!pl-5 font-mono text-xs font-semibold">{code}</td>
+                    <td className="!pr-5">{libelle}</td>
                   </tr>
                 ))}
               </tbody>

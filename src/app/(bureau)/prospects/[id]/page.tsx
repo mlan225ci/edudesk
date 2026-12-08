@@ -1,13 +1,14 @@
 import Link from "next/link";
 import { notFound, redirect } from "next/navigation";
-import { ArrowLeft, ArrowRight, CalendarClock, Handshake, Mail, Phone, Rocket, StickyNote } from "lucide-react";
+import { ArrowLeft, ArrowRight, CalendarClock, Handshake, Mail, Phone, Rocket, StickyNote, Trash2 } from "lucide-react";
 import { prisma } from "@/lib/db";
-import { formatDate, formatJour, nomComplet } from "@/lib/format";
-import { labelSource } from "@/lib/labels";
-import { Formulaire } from "@/components/formulaire";
-import { Avatar, Badge, Champ } from "@/components/ui";
-import { convertirProspect, modifierProspect } from "@/server/actions";
+import { formatDate, formatJour, nomComplet, xof } from "@/lib/format";
+import { MODES, labelSource } from "@/lib/labels";
+import { FormAction, Formulaire } from "@/components/formulaire";
+import { Avatar, Badge, Champ, Choix } from "@/components/ui";
+import { convertirProspect, encaisserAcompteProspect, etablirDevisProspect, modifierProspect, supprimerProspect } from "@/server/actions";
 import { aLeDroit } from "@/server/acces";
+import { aLeRole, peutAcompteProspect, peutDevisProspect, peutSupprimerProspect } from "@/server/permissions";
 import { requireUser } from "@/server/session";
 
 export async function generateMetadata({ params }: { params: Promise<{ id: string }> }) {
@@ -20,7 +21,7 @@ export default async function ProspectPage({ params }: { params: Promise<{ id: s
   const user = await requireUser();
   if (!(await aLeDroit(user, "prospects"))) redirect("/missions");
   const { id } = await params;
-  const prospect = await prisma.prospect.findUnique({ where: { id }, include: { partenaire: true } });
+  const prospect = await prisma.prospect.findUnique({ where: { id }, include: { partenaire: true, procedure: { select: { id: true, nom: true } } } });
   if (!prospect) notFound();
   const procedures = await prisma.procedure.findMany({ where: { actif: true }, orderBy: { nom: "asc" } });
 
@@ -48,9 +49,16 @@ export default async function ProspectPage({ params }: { params: Promise<{ id: s
           </a>
           <p className="flex items-center gap-2.5"><Mail size={16} className="text-ink/35" /> {prospect.email || <span className="text-ink/40">Pas d'e-mail</span>}</p>
           <p className="flex items-center gap-2.5"><Handshake size={16} className="text-ink/35" /> {prospect.partenaire?.nom ?? <span className="text-ink/40">Sans partenaire</span>}</p>
+          <p className="flex items-center gap-2.5"><Rocket size={16} className="text-ink/35" /> {prospect.procedure?.nom ?? <span className="text-ink/40">Procédure non choisie</span>}</p>
           <p className="flex items-center gap-2.5"><CalendarClock size={16} className="text-ink/35" /> Relance : {prospect.relanceLe ? formatJour(prospect.relanceLe) : <span className="text-ink/40">non programmée</span>}</p>
           {prospect.notes ? (
             <p className="flex gap-2.5 rounded-xl bg-paper px-4 py-3 whitespace-pre-line text-ink/75"><StickyNote size={16} className="mt-0.5 shrink-0 text-ink/35" /> {prospect.notes}</p>
+          ) : null}
+          {!prospect.converti && peutSupprimerProspect(user) && !(aLeRole(user, "COMMERCIAL") && !aLeRole(user, "CEO", "ADMINISTRATEUR", "RESPONSABLE_COMMERCIALE") && prospect.creeParId !== user.id) ? (
+            <FormAction action={supprimerProspect} succes="Prospect supprimé" confirmer={`Supprimer le prospect ${nomComplet(prospect)} ?`}>
+              <input type="hidden" name="prospectId" value={prospect.id} />
+              <button className="bouton-danger" type="submit"><Trash2 size={15} /> Supprimer le prospect</button>
+            </FormAction>
           ) : null}
         </article>
 
@@ -69,11 +77,28 @@ export default async function ProspectPage({ params }: { params: Promise<{ id: s
             <article className="carte relative overflow-hidden">
               <div className="absolute -top-10 -right-10 h-32 w-32 rounded-full bg-edu/20 blur-2xl" />
               <h2 className="relative flex items-center gap-2 text-lg font-bold"><Rocket size={19} className="text-desk" /> Il est prêt ? Ouvrez son dossier</h2>
-              <p className="relative mt-1 text-sm text-ink/60">L'identité est reprise automatiquement, le dossier démarre à l'étape 1.</p>
+              <p className="relative mt-1 text-sm text-ink/60">Le devis est établi par la responsable commerciale. La comptable enregistre l'acompte. La conversion le passe en caisse et ouvre le dossier.</p>
+              {!prospect.devisLe && peutDevisProspect(user) ? (
+                <Formulaire action={etablirDevisProspect} submit="Établir le devis" succes="Devis enregistré" className="relative mt-4 grid gap-3">
+                  <input type="hidden" name="prospectId" value={prospect.id} />
+                  <Champ label="Montant du devis (F CFA)"><input className="champ" name="devisMontant" inputMode="numeric" required /></Champ>
+                </Formulaire>
+              ) : (
+                <p className="relative mt-3 text-sm">{prospect.devisLe ? `Devis : ${xof(prospect.devisMontant ?? 0)}` : "Devis en attente de la responsable commerciale."}</p>
+              )}
+              {prospect.devisLe && !prospect.acompteLe && peutAcompteProspect(user) ? (
+                <Formulaire action={encaisserAcompteProspect} submit="Enregistrer l'acompte" succes="Acompte enregistré" className="relative mt-4 grid gap-3">
+                  <input type="hidden" name="prospectId" value={prospect.id} />
+                  <Champ label="Acompte encaissé (F CFA)"><input className="champ" name="acompteMontant" inputMode="numeric" required /></Champ>
+                  <Choix label="Moyen de paiement" name="mode" options={MODES} colonnes={2} />
+                </Formulaire>
+              ) : (
+                <p className="relative mt-2 text-sm">{prospect.acompteLe ? `Acompte : ${xof(prospect.acompteMontant ?? 0)}` : "Acompte non encore saisi en comptabilité (la conversion reste possible dès que les 80 000 F sont encaissés)."}</p>
+              )}
               <Formulaire action={convertirProspect} submit="Convertir en client" succes="Dossier ouvert" className="relative mt-4 grid gap-3">
                 <input type="hidden" name="prospectId" value={prospect.id} />
                 <Champ label="Procédure">
-                  <select className="champ" name="procedureId" required>
+                  <select className="champ" name="procedureId" required defaultValue={prospect.procedureId ?? ""}>
                     {procedures.map((procedure) => (
                       <option key={procedure.id} value={procedure.id}>{procedure.nom}</option>
                     ))}

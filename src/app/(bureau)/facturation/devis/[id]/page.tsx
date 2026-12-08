@@ -9,7 +9,7 @@ import { BoutonEnvoi, FormAction, Formulaire } from "@/components/formulaire";
 import { Tiroir } from "@/components/tiroir";
 import { Badge, Champ, EnTete, Info } from "@/components/ui";
 import { deciderDevis, envoyerDevis } from "@/server/devis-actions";
-import { supprimerDevisEtRevenir, transformerDevis } from "@/server/facturation-actions";
+import { modifierDevis, supprimerDevisEtRevenir, transformerDevis } from "@/server/facturation-actions";
 import { lireDocuments } from "@/server/parametres";
 import { lireModules } from "@/server/modules";
 import { aLeDroit } from "@/server/acces";
@@ -75,6 +75,27 @@ export default async function DevisPage({ params }: { params: Promise<{ id: stri
                 </Champ>
               </Formulaire>
             </Tiroir>
+            {peutFacturer(user) ? (
+              <Tiroir label="Modifier" variante="second" titre={`Modifier le devis ${devis.numero}`} description="Ajustez l'objet, le montant, la validité ou les notes à tout moment.">
+                <Formulaire action={modifierDevis} submit="Enregistrer" succes="Devis mis à jour" className="grid gap-4">
+                  <input type="hidden" name="devisId" value={devis.id} />
+                  <Champ label="Objet">
+                    <input className="champ" name="objet" defaultValue={devis.objet} required />
+                  </Champ>
+                  <div className="grid gap-3 sm:grid-cols-2">
+                    <Champ label="Montant total (FCFA)">
+                      <input className="champ" name="total" inputMode="numeric" defaultValue={devis.total} />
+                    </Champ>
+                    <Champ label="Valable jusqu'au">
+                      <input className="champ" type="date" name="validiteLe" defaultValue={devis.validiteLe ? devis.validiteLe.toISOString().slice(0, 10) : ""} />
+                    </Champ>
+                  </div>
+                  <Champ label="Conditions">
+                    <textarea className="champ" name="conditions" rows={3} defaultValue={devis.conditions ?? ""} />
+                  </Champ>
+                </Formulaire>
+              </Tiroir>
+            ) : null}
             {facturable ? (
               <Tiroir
                 label="Transformer en facture"

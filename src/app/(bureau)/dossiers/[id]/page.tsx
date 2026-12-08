@@ -1,10 +1,12 @@
 import Link from "next/link";
 import { sessionMasqueChiffres } from "@/server/voile";
 import { notFound } from "next/navigation";
-import { AlarmClock, ArrowLeft, CheckCircle2, Clock, FolderOpen, GraduationCap, History, KeyRound, Mail, Phone, Receipt, Repeat, Send, UserRound, Wallet } from "lucide-react";
+import { AlarmClock, ArrowLeft, CheckCircle2, Clock, FolderOpen, GraduationCap, History, KeyRound, Mail, Phone, Receipt, Repeat, Send, Trash2, UserRound, Wallet } from "lucide-react";
 import { EcrireCourrier } from "@/components/courrier";
 import { prisma } from "@/lib/db";
 import { etatFacture } from "@/lib/facturation";
+import { messageDocumentsEnRetard } from "@/lib/alertes-dossier";
+import { liensPourProcedure, libelleLien } from "@/lib/liens";
 import { delaiTexte, formatDate, formatJour, nomComplet, xof } from "@/lib/format";
 import { ACTIONS_AUDIT, MODES, STATUTS, TON_STATUT, TYPES_PAIEMENT, labelMode, labelRoles, labelRolesCompte, labelTypePaiement, numerosEtapes, typePourAcompte } from "@/lib/labels";
 import { DetailAudit, Montant } from "@/components/montant";
@@ -17,11 +19,14 @@ import { ListeDocuments, type DocumentVue } from "@/components/documents";
 import { PanneauCandidatures } from "@/components/candidatures";
 import { PanneauDevis } from "@/components/panneau-devis";
 import { PanneauTraductions } from "@/components/panneau-traductions";
-import { encaisser, modifierLimite, modifierMontantConvenu, reaffecter, renvoyerCodeSuivi, reorienter, signerContrat } from "@/server/actions";
+import { ajouterDocuments, encaisser, modifierLimite, modifierMontantConvenu, reaffecter, relancerResponsable, renvoyerCodeSuivi, reorienter, restaurerDossier, signerContrat, supprimerDossier } from "@/server/actions";
 import { relancerPieces, textesCourrier } from "@/server/communication-actions";
 import { lireModules } from "@/server/modules";
 import { lireDocuments, suiviClientActif } from "@/server/parametres";
-import { aLeRole, estProduction, peutCandidatures, peutCloturer, peutDevis, peutEncaisser, peutModifierMontant, peutPiece, peutReaffecter, peutSigner, voitFinance } from "@/server/permissions";
+import { videoDeLEtape, labelStatutVideo, statutsVideo } from "@/lib/videos";
+import { aLeRole, chargeEtape, estProduction, etapesConcernant, intervientSurDossier, intervientSurEtape, limiteAuxClientsAttribues, peutAgirPartieProcedure, peutCandidatures, peutCloturer, peutConsulterDossier, peutDemanderPiece, peutDevis, peutEncaisser, peutLiensDossier, peutManipulerTache, peutMarquerRdv, peutModifierMontant, peutPiece, peutPointsCandidat, peutReaffecter, peutRestaurer, peutRouvrir, peutSigner, peutStatutVideo, peutSupprimerDossier, rolesClotureDeLEtape, rolesDeLEtape, voitEcoles, voitFinance, voitRdvVideo, voitToutLeDossier } from "@/server/permissions";
+import { marquerRdvVideo, marquerStatutVideo } from "@/server/social-actions";
+import { enregistrerEcoleAdmission, enregistrerLien, enregistrerPoints, enregistrerSuiviTcf, enregistrerTarifsDossier, enregistrerVideoLien } from "@/server/suite-actions";
 import { fraisVisaXof, regleActive } from "@/server/regles";
 import { requireUser } from "@/server/session";
 
@@ -109,6 +114,7 @@ export default async function DossierPage({
       etapes: {
         orderBy: { rang: "asc" },
         include: {
+          etapeModele: { select: { roles: true, rolesCloture: true } },
           taches: { orderBy: { ordre: "asc" } },
           pieces: { orderBy: { ordre: "asc" } },
           issues: { orderBy: { ordre: "asc" } },
@@ -118,6 +124,7 @@ export default async function DossierPage({
       candidatures: { include: { ecole: true }, orderBy: { creeLe: "asc" } },
       devis: { include: { facture: { select: { numero: true } } }, orderBy: { creeLe: "desc" } },
       factures: { where: { paiementId: null }, include: { reglements: { select: { montant: true } } }, orderBy: { creeLe: "desc" } },
+      liens: { orderBy: { code: "asc" } },
       traductions: {
         include: { piece: { select: { libelle: true } }, traducteur: { select: { prenom: true, nom: true } } },
         orderBy: { creeLe: "desc" },
@@ -127,14 +134,43 @@ export default async function DossierPage({
   if (!dossier) notFound();
   if (user.role === "PARTENAIRE" && dossier.client.partenaireId !== user.partenaireId) notFound();
   const modules = await lireModules();
-  const avecEcoles = modules.ecoles && (dossier.procedure.ecoles || dossier.candidatures.length > 0);
-  const [limiterCommercial, retourAutorise, documentsLibres, fraisVisa] = await Promise.all([
+  const avecEcoles = modules.ecoles && voitEcoles(user) && (dossier.procedure.ecoles || dossier.candidatures.length > 0);
+  const [limiterCommercial, retourAutorise, documentsLibres, lectureEtapesGlobale, fraisVisa, modelesProcedure] = await Promise.all([
     regleActive("commercialSansChoix"),
     regleActive("retourEtape"),
     regleActive("documentsMultiples"),
+    regleActive("etapesVisiblesLecture"),
     fraisVisaXof(),
+    prisma.etapeModele.findMany({
+      where: { procedureId: dossier.procedureId },
+      select: { id: true, titre: true, roles: true, rolesCloture: true, choixEcole: true, jalon: true },
+    }),
   ]);
-  const gereCandidatures = avecEcoles && peutCandidatures(user, limiterCommercial);
+  const modeleParTitre = new Map(modelesProcedure.map((modele) => [modele.titre, modele]));
+  const etapesAvecModele = dossier.etapes.map((etape) => ({
+    ...etape,
+    etapeModele: etape.etapeModele ?? modeleParTitre.get(etape.titre) ?? null,
+  }));
+  const clientAttribue = limiteAuxClientsAttribues(user) && dossier.client.responsableId === user.id;
+  if (
+    user.role !== "PARTENAIRE" &&
+    !clientAttribue &&
+    !peutConsulterDossier(user, etapesAvecModele, {
+      lectureGlobale: lectureEtapesGlobale,
+      partenaireId: dossier.client.partenaireId,
+    })
+  ) {
+    notFound();
+  }
+  // Un rôle retiré du modèle disparaît des droits et de l'affichage : on ne montre que ce qui concerne encore le profil,
+  // sauf si la règle « Voir toutes les étapes (lecture seule) » est activée.
+  const voitTout = voitToutLeDossier(user);
+  const lectureEtapes = voitTout || lectureEtapesGlobale;
+  const mesEtapes = etapesConcernant(user, etapesAvecModele);
+  const titresConcernes = new Set(mesEtapes.map((etape) => etape.titre));
+  const surMesEtapes = mesEtapes.length > 0;
+  const surEtapeEcole = peutAgirPartieProcedure(user, etapesAvecModele, (etape) => etape.choixEcole === true);
+  const gereCandidatures = avecEcoles && (peutCandidatures(user, limiterCommercial) || surEtapeEcole || voitTout);
 
   const [audits, utilisateurs, procedures, reportees, origine, ecoles] = await Promise.all([
     prisma.audit.findMany({
@@ -152,23 +188,43 @@ export default async function DossierPage({
   const ecoleRetenue = dossier.candidatures.find((candidature) => candidature.statut === "CHOISIE")?.ecole;
 
   const maintenant = new Date();
-  const courante = dossier.etapes.find((etape) => etape.statut === "EN_COURS");
+  const courante = etapesAvecModele.find((etape) => etape.statut === "EN_COURS");
   const responsable = utilisateurs.find((item) => item.id === courante?.responsableId);
-  const cloturees = dossier.etapes.filter((etape) => etape.statut === "CLOTUREE").length;
-  const pourcentage = Math.round((cloturees / Math.max(dossier.etapes.length, 1)) * 100);
+  const cloturees = etapesAvecModele.filter((etape) => etape.statut === "CLOTUREE").length;
+  const pourcentage = Math.round((cloturees / Math.max(etapesAvecModele.length, 1)) * 100);
   const typeRequis = courante ? typePourAcompte(courante.acompte) : null;
   const paiementPresent = typeRequis ? dossier.paiements.some((paiement) => paiement.type === typeRequis) : true;
   const finance = voitFinance(user);
   const lectureSeule = user.role === "PARTENAIRE";
+  const intervient = intervientSurDossier(user, etapesAvecModele);
+  const surEtapeCourante = Boolean(
+    courante &&
+      (voitTout ||
+        intervientSurEtape(user, courante) ||
+        chargeEtape(user, rolesClotureDeLEtape(courante))),
+  );
+  const surEtapeTcf = mesEtapes.some((etape) => /TCF|WES|Évaluation|Application|Coaching/i.test(etape.titre));
+  const liensDemandes = liensPourProcedure(dossier.procedure.code);
+  const liensAffiches = dossier.liens.filter((lien) => liensDemandes.some((demande) => demande.code === lien.code));
+  const piecesPourAlerte = (voitTout ? etapesAvecModele : mesEtapes).flatMap((etape) => etape.pieces);
+  const alerteDocuments = surMesEtapes || voitTout ? messageDocumentsEnRetard(voitTout ? etapesAvecModele : mesEtapes, piecesPourAlerte) : null;
   const convenu = dossier.montantConvenu ?? dossier.procedure.tarifXof;
   const totalPaye = dossier.paiements.reduce((somme, paiement) => somme + paiement.montant, 0);
   const resteAPayer = Math.max(convenu - totalPaye, 0);
   const enRetard = Boolean(courante?.limiteLe && courante.limiteLe < maintenant);
   const peutAgir = courante ? peutPiece(user, courante) : false;
-  const numeros = numerosEtapes(dossier.etapes);
+  const peutSignerIci = peutSigner(user) || peutAgirPartieProcedure(user, etapesAvecModele, (etape) => etape.jalon === "CONTRAT");
+  const peutPointsIci = peutPointsCandidat(user) || surEtapeTcf || voitTout;
+  const peutLiensIci = peutLiensDossier(user) || voitTout;
+  const peutRdvIci = peutMarquerRdv(user) || surEtapeCourante || voitTout;
+  const peutDemanderIci =
+    peutDemanderPiece(user) ||
+    aLeRole(user, "RESPONSABLE_COMMERCIALE", "ASSISTANTE_ADMINISTRATIVE") ||
+    surEtapeCourante;
+  const numeros = numerosEtapes(etapesAvecModele);
   const historique = epurerHistorique(audits);
-  const documents: DocumentVue[] = [
-    ...dossier.etapes
+  const documentsBruts: DocumentVue[] = [
+    ...etapesAvecModele
       .filter((etape) => etape.statut !== "A_VENIR")
       .flatMap((etape) =>
         etape.pieces.map((piece) => ({
@@ -193,6 +249,9 @@ export default async function DossierPage({
       reportee: true,
     })),
   ];
+  const documents = lectureEtapes
+    ? documentsBruts
+    : documentsBruts.filter((document) => (document.etape ? titresConcernes.has(document.etape) : false));
   const manquantes = documents.filter((document) => !document.recue && !document.fichier).length;
   const aVerifier = documents.filter((document) => document.aVerifier).length;
   const traducteurs = utilisateurs.filter((item) => aLeRole(item, "TRADUCTEUR"));
@@ -213,7 +272,7 @@ export default async function DossierPage({
           <Avatar prenom={dossier.client.prenom} nom={dossier.client.nom} taille="lg" />
           <div className="min-w-0">
             <p className="text-xs font-semibold tracking-wide text-ink/45 uppercase">
-              {dossier.reference} · {dossier.procedure.nom}
+              {dossier.client.numero ? `N° ${dossier.client.numero} · ` : ""}{dossier.reference} · {dossier.procedure.nom}
             </p>
             <h1 className="truncate text-2xl font-bold tracking-tight">{nomComplet(dossier.client)}</h1>
             <div className="mt-1.5 flex flex-wrap items-center gap-2">
@@ -229,7 +288,19 @@ export default async function DossierPage({
             </div>
           </div>
         </div>
-        <div className="w-full max-w-60">
+        <div className="flex w-full max-w-60 flex-col gap-3">
+          {dossier.archiveLe && peutRestaurer(user) ? (
+            <FormAction action={restaurerDossier} succes="Dossier restauré">
+              <input type="hidden" name="dossierId" value={dossier.id} />
+              <button className="bouton" type="submit">Restaurer le dossier</button>
+            </FormAction>
+          ) : null}
+          {!dossier.archiveLe && peutSupprimerDossier(user) ? (
+            <FormAction action={supprimerDossier} succes="Dossier archivé" confirmer={`Archiver le dossier ${dossier.reference} ? Il quitte la liste. Les pièces et les paiements restent. Le directeur peut le restaurer.`}>
+              <input type="hidden" name="dossierId" value={dossier.id} />
+              <button className="bouton-danger" type="submit"><Trash2 size={15} /> Archiver le dossier</button>
+            </FormAction>
+          ) : null}
           <div className="mb-1.5 flex justify-between text-sm">
             <span className="text-ink/55">Avancement</span>
             <span className="font-bold">{pourcentage}%</span>
@@ -239,6 +310,10 @@ export default async function DossierPage({
         </div>
       </header>
 
+      {dossier.archiveLe ? (
+        <p className="rounded-xl border border-amber-200 bg-amber-50 px-3.5 py-2.5 text-sm text-amber-900">Ce dossier est archivé. Les pièces et les paiements sont conservés.</p>
+      ) : null}
+
       {!lectureSeule ? (
         <article className="carte flex flex-wrap items-center justify-between gap-3">
           <div>
@@ -246,12 +321,12 @@ export default async function DossierPage({
             <p className="text-sm text-ink/55">
               {dossier.contratSigneLe
                 ? `Signé le ${formatDate(dossier.contratSigneLe)}. La trace est dans l'historique du dossier.`
-                : "Seuls la direction et l'administrateur peuvent signer. La signature est archivée, elle ne peut pas être effacée."}
+                : "Les rôles de l'étape contrat (et la direction) peuvent signer. La signature est archivée, elle ne peut pas être effacée."}
             </p>
           </div>
           {dossier.contratSigneLe ? (
             <Badge ton="vert" point>Signé</Badge>
-          ) : peutSigner(user) ? (
+          ) : peutSignerIci ? (
             <FormAction action={signerContrat} succes="Contrat signé" confirmer="Signer ce contrat ? L'action est enregistrée dans l'historique.">
               <input type="hidden" name="dossierId" value={dossier.id} />
               <BoutonEnvoi className="bouton">Signer le contrat</BoutonEnvoi>
@@ -269,8 +344,189 @@ export default async function DossierPage({
           titre: etape.titre,
           statut: etape.statut,
           retard: Boolean(etape.statut === "EN_COURS" && etape.limiteLe && etape.limiteLe < maintenant),
+          video: videoDeLEtape(etape.titre, etape.taches.map((tache) => tache.libelle))?.libelle,
         }))}
       />
+
+      {alerteDocuments ? (
+        <p className="rounded-xl border border-cap/30 bg-cap/10 px-4 py-3 text-sm font-medium text-cap">{alerteDocuments} Une relance des pièces peut être envoyée depuis les documents.</p>
+      ) : null}
+
+      {dossier.procedure.code === "RP" && (voitTout || surEtapeTcf || peutPointsCandidat(user)) ? (
+        <article className="carte flex flex-wrap items-end justify-between gap-3">
+          <div>
+            <h2 className="font-semibold">Informations du candidat</h2>
+            <p className="text-sm text-ink/55">{dossier.pointsCandidat != null ? `${dossier.pointsCandidat} points` : "Nombre de points non saisi."}</p>
+          </div>
+          {peutPointsIci ? (
+            <Formulaire action={enregistrerPoints} submit="Enregistrer" succes="Points enregistrés" className="flex items-end gap-2">
+              <input type="hidden" name="dossierId" value={dossier.id} />
+              <Champ label="Points"><input className="champ w-28" name="pointsCandidat" inputMode="numeric" defaultValue={dossier.pointsCandidat ?? ""} required /></Champ>
+            </Formulaire>
+          ) : null}
+        </article>
+      ) : null}
+
+      {dossier.procedure.code === "FRANCE_PUBLIC" && (voitTout || surEtapeEcole || gereCandidatures) ? (
+        <article className="carte grid gap-3">
+          <div>
+            <h2 className="font-semibold">École d'admission</h2>
+            <p className="text-sm text-ink/55">Indiquez librement l'établissement où le client a été admis (indépendant du catalogue d'écoles privées).</p>
+          </div>
+          {dossier.ecoleAdmission ? <p className="text-sm font-medium">{dossier.ecoleAdmission}</p> : null}
+          {!lectureSeule && (voitTout || surEtapeEcole || gereCandidatures) ? (
+            <Formulaire action={enregistrerEcoleAdmission} submit="Enregistrer l'école" succes="École d'admission enregistrée" className="grid gap-3 sm:grid-cols-[1fr_auto] sm:items-end">
+              <input type="hidden" name="dossierId" value={dossier.id} />
+              <Champ label="Établissement d'admission">
+                <input className="champ" name="ecoleAdmission" defaultValue={dossier.ecoleAdmission ?? ""} placeholder="Ex. Université de Lyon 2" />
+              </Champ>
+            </Formulaire>
+          ) : null}
+        </article>
+      ) : null}
+
+      {(voitTout || peutLiensIci) && liensDemandes.length > 0 ? (
+        <article className="carte grid gap-3">
+          <div>
+            <h2 className="font-semibold">Liens à échéance</h2>
+            <p className="text-sm text-ink/55">
+              Demandés pour cette procédure : {liensDemandes.map((lien) => lien.description).join(", ")}. Le compte à rebours prévient l'équipe une semaine avant l'échéance.
+            </p>
+          </div>
+          {liensAffiches.map((lien) => {
+            const reste = Math.ceil((lien.echeanceLe.getTime() - Date.now()) / 864e5);
+            return <p key={lien.id} className="text-sm">{libelleLien(lien.code)} · {reste < 0 ? "expiré" : `${reste} jour(s)`} · <a className="text-desk" href={lien.url}>{lien.url}</a></p>;
+          })}
+          {peutLiensIci ? (
+            <Formulaire action={enregistrerLien} submit="Enregistrer le lien" succes="Lien enregistré" className="grid gap-3 sm:grid-cols-3">
+              <input type="hidden" name="dossierId" value={dossier.id} />
+              <Champ label="Lien">
+                <select className="champ" name="code" required>
+                  {liensDemandes.map((lien) => (
+                    <option key={lien.code} value={lien.code}>{lien.mois ? `${lien.libelle} · ${lien.mois} mois` : lien.libelle}</option>
+                  ))}
+                </select>
+              </Champ>
+              <Champ label="Adresse"><input className="champ" name="url" placeholder="https://" required /></Champ>
+              <Champ label="Fin de validité" aide={liensDemandes.some((lien) => lien.mois) ? "Laissée vide, le délai par défaut s'applique (TCF 3 mois, WES 2 mois)." : "Date de fin de validité du lien."}><input className="champ" type="date" name="echeanceLe" /></Champ>
+            </Formulaire>
+          ) : null}
+        </article>
+      ) : null}
+
+      {(() => {
+        const videos = etapesAvecModele
+          .filter((etape) => lectureEtapes || peutStatutVideo(user) || voitRdvVideo(user) || intervientSurEtape(user, etape))
+          .flatMap((etape) => {
+            const video = videoDeLEtape(etape.titre, etape.taches.map((tache) => tache.libelle));
+            return video ? [{ etape, video }] : [];
+          });
+        if (!videos.length) return null;
+        const rdv = dossier.rdvVideoLe ? dossier.rdvVideoLe.toISOString().slice(0, 16) : "";
+        const voitBlocVideo = voitTout || peutStatutVideo(user) || voitRdvVideo(user) || videos.some(({ etape }) => intervientSurEtape(user, etape));
+        if (!voitBlocVideo) return null;
+        return (
+          <article className="carte grid gap-4">
+            <div className="flex flex-wrap items-start justify-between gap-3">
+              <div>
+                <h2 className="font-bold">Prises de vue</h2>
+                <p className="text-sm text-ink/55">Vidéo 1 signature de contrat, vidéo 2 retour d'expérience, vidéo 3 résultat du visa. Seules les vidéos de vos étapes apparaissent ici.</p>
+              </div>
+              {peutRdvIci && !lectureSeule ? (
+                  <Formulaire action={marquerRdvVideo} submit="Enregistrer le rendez-vous" succes="Rendez-vous enregistré" className="grid gap-2">
+                    <input type="hidden" name="dossierId" value={dossier.id} />
+                    <Champ label="Date et heure">
+                      <input className="champ" type="datetime-local" name="rdvVideoLe" defaultValue={rdv} />
+                    </Champ>
+                  </Formulaire>
+                ) : (
+                  <p className="text-sm font-semibold">{rdv ? `Rendez-vous le ${formatDate(dossier.rdvVideoLe!)}` : "Aucun rendez-vous noté"}</p>
+                )}
+            </div>
+            <div className="grid gap-3">
+              {videos.map(({ etape, video }) => (
+                <div key={etape.id} className="grid gap-2 rounded-xl border border-ink/10 px-3 py-3">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <p className="font-semibold">{video.libelle}</p>
+                    <div className="flex flex-wrap items-center gap-2 text-xs text-ink/50">
+                      <span>{etape.titre}{etape.statutVideo ? ` · ${labelStatutVideo(etape.statutVideo)}` : ""}{etape.precisionVideo ? ` · ${etape.precisionVideo}` : ""}</span>
+                      <Badge ton={etape.videoLimiteLe && etape.videoLimiteLe < new Date() && etape.statutVideo !== "TERMINE" ? "cap" : "gris"}>
+                        Délai 48 h{etape.videoLimiteLe ? ` · ${formatJour(etape.videoLimiteLe)}` : ""}
+                      </Badge>
+                    </div>
+                  </div>
+                  {etape.videoLien ? (
+                    <a href={etape.videoLien} target="_blank" rel="noreferrer" className="text-xs font-semibold text-desk underline break-all">
+                      Voir le lien vidéo : {etape.videoLien}
+                    </a>
+                  ) : null}
+                  {(peutStatutVideo(user) || intervientSurEtape(user, etape) || voitTout) && !lectureSeule ? (
+                    <div className="grid gap-2">
+                      <Formulaire action={marquerStatutVideo} submit="Enregistrer le statut" succes="Statut vidéo enregistré" className="grid gap-2 sm:grid-cols-2">
+                        <input type="hidden" name="etapeId" value={etape.id} />
+                        <Champ label="Statut">
+                          <select className="champ" name="statutVideo" defaultValue={etape.statutVideo ?? ""}>
+                            <option value="">Non renseigné</option>
+                            {statutsVideo().map((item) => <option key={item.value} value={item.value}>{item.label}</option>)}
+                          </select>
+                        </Champ>
+                        <Champ label="Précision si autre">
+                          <input className="champ" name="precisionVideo" defaultValue={etape.precisionVideo ?? ""} placeholder="Autre statut" />
+                        </Champ>
+                      </Formulaire>
+                      <Formulaire action={enregistrerVideoLien} submit="Enregistrer le lien" succes="Lien vidéo enregistré" className="grid gap-2 sm:grid-cols-[1fr_auto] sm:items-end">
+                        <input type="hidden" name="etapeId" value={etape.id} />
+                        <Champ label="Lien de la vidéo (Drive, YouTube, TikTok…)">
+                          <input className="champ" type="url" name="videoLien" defaultValue={etape.videoLien ?? ""} placeholder="https://" />
+                        </Champ>
+                      </Formulaire>
+                    </div>
+                  ) : null}
+                </div>
+              ))}
+            </div>
+          </article>
+        );
+      })()}
+
+      {dossier.procedure.code === "RP" && (voitTout || surEtapeTcf || aLeRole(user, "COACH_RP", "ASSISTANTE_ADMINISTRATIVE", "INFORMATICIEN_VISA")) ? (
+          <article className="carte grid gap-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <h2 className="font-bold">Suivi TCF &amp; Coaching</h2>
+              <div className="flex flex-wrap items-center gap-1.5">
+                {dossier.tcfPretEtapeSuivante ? <Badge ton="vert" point>Prêt pour l&apos;étape suivante TCF</Badge> : null}
+                {dossier.evaluationTcfStatut === "REFUS" ? <Badge ton="cap">Évaluation : Refus</Badge> : dossier.evaluationTcfStatut === "VALIDE" ? <Badge ton="vert">Évaluation : Validé</Badge> : null}
+              </div>
+            </div>
+            {dossier.observationAssistante && (voitTout || surEtapeTcf || aLeRole(user, "ASSISTANTE_ADMINISTRATIVE", "COACH_RP")) ? (
+              <div className="rounded-xl border border-amber-200 bg-amber-50/70 px-3 py-2 text-sm">
+                <p className="text-xs font-semibold text-amber-900">Relance / observation privée pour l&apos;assistante</p>
+                <p className="mt-1 text-ink">{dossier.observationAssistante}</p>
+              </div>
+            ) : null}
+            {!lectureSeule && (voitTout || surEtapeTcf || aLeRole(user, "COACH_RP", "INFORMATICIEN_VISA")) ? (
+              <Formulaire action={enregistrerSuiviTcf} submit="Enregistrer le suivi TCF" succes="Suivi TCF mis à jour" reinitialiser={false} className="grid gap-3">
+                <input type="hidden" name="dossierId" value={dossier.id} />
+                <div className="grid gap-3 sm:grid-cols-2">
+                  <Champ label="Évaluation de profil (Coach TCF)">
+                    <select className="champ" name="evaluationTcfStatut" defaultValue={dossier.evaluationTcfStatut ?? ""}>
+                      <option value="">En attente</option>
+                      <option value="VALIDE">Profil validé</option>
+                      <option value="REFUS">Refus</option>
+                    </select>
+                  </Champ>
+                  <label className="flex items-center gap-2 self-end rounded-xl bg-paper px-3 py-2.5 text-sm cursor-pointer">
+                    <input type="checkbox" name="tcfPretEtapeSuivante" value="oui" defaultChecked={dossier.tcfPretEtapeSuivante} className="size-4 accent-desk" />
+                    <span className="font-medium">Client prêt pour l&apos;étape suivante TCF</span>
+                  </label>
+                </div>
+                <Champ label="Relance / observation privée à l'assistante" aide="Visible uniquement par l'assistante (et vous).">
+                  <textarea className="champ" name="observationAssistante" rows={2} defaultValue={dossier.observationAssistante ?? ""} placeholder="Message privé ou relance à l'attention de l'assistante…" />
+                </Champ>
+              </Formulaire>
+            ) : null}
+          </article>
+        ) : null}
 
       <div className="grid gap-6 lg:grid-cols-[minmax(0,1fr)_330px]">
         <div className="grid gap-6 self-start">
@@ -284,10 +540,17 @@ export default async function DossierPage({
                   <h2 className="mt-0.5 text-xl font-bold">{courante.titre}</h2>
                   <p className="mt-2 flex flex-wrap items-center gap-2 text-sm text-ink/65">
                     <UserRound size={15} />
-                    {responsable ? nomComplet(responsable) : <span className="font-semibold text-cap">Aucun responsable · la direction est alertée</span>}
+                    {responsable ? (
+                      <>
+                        {nomComplet(responsable)}
+                        <span className="text-ink/45">· {labelRolesCompte(responsable.role, responsable.autresRoles)}</span>
+                      </>
+                    ) : (
+                      <span className="font-semibold text-cap">Aucun responsable · la direction est alertée</span>
+                    )}
                     {courante.delegation ? <Badge ton="desk">Délégation</Badge> : null}
                     <span className="text-ink/35">·</span>
-                    <span className="text-ink/50">{labelRoles(courante.roles)}</span>
+                    <span className="text-ink/50">Étape : {labelRoles(rolesDeLEtape(courante))}</span>
                   </p>
                 </div>
                 <Badge ton={enRetard ? "cap" : "gris"}>
@@ -302,20 +565,34 @@ export default async function DossierPage({
               ) : null}
               {lectureSeule ? (
                 <p className="px-6 py-5 text-sm text-ink/60">L'équipe EduDesk traite cette étape. Vous serez informé par SMS à chaque avancée.</p>
+              ) : surEtapeCourante || lectureEtapesGlobale ? (
+                <>
+                  {!surEtapeCourante && lectureEtapesGlobale ? (
+                    <p className="border-b border-ink/10 bg-paper px-6 py-2.5 text-sm text-ink/60">
+                      Lecture seule : cette étape est suivie par {labelRoles(rolesDeLEtape(courante)) || "l'équipe"}. Vous pouvez consulter, pas modifier.
+                    </p>
+                  ) : null}
+                  <EtapeCourante
+                    etapeId={courante.id}
+                    dossierId={dossier.id}
+                    taches={courante.taches.map((tache) => ({ id: tache.id, libelle: tache.libelle, obligatoire: tache.obligatoire, faite: tache.faite }))}
+                    pieces={courante.pieces.map((piece) => ({ id: piece.id, libelle: piece.libelle, obligatoire: piece.obligatoire, recue: piece.recue, fichier: Boolean(piece.fichierChemin) }))}
+                    issues={courante.issues.map((issue) => ({ id: issue.id, libelle: issue.libelle, effet: issue.effet }))}
+                    attentePaiement={typeRequis && !paiementPresent ? labelTypePaiement(typeRequis) : null}
+                    ecoleManquante={Boolean(courante.choixEcole && !ecoleRetenue)}
+                    peutAgir={surEtapeCourante && peutAgir}
+                    peutAgirTaches={surEtapeCourante && peutManipulerTache(user, courante)}
+                    peutCloturer={peutCloturer(user, courante)}
+                    peutEncaisser={surEtapeCourante && peutEncaisser(user)}
+                    peutRevenir={surEtapeCourante && retourAutorise && peutRouvrir(user) && dossier.etapes.some((etape) => etape.rang < courante.rang && etape.statut === "CLOTUREE")}
+                    peutAjouter={surEtapeCourante && documentsLibres && peutAgir}
+                    finale={!dossier.etapes.some((etape) => etape.rang > courante.rang && etape.statut === "A_VENIR")}
+                  />
+                </>
               ) : (
-                <EtapeCourante
-                  etapeId={courante.id}
-                  dossierId={dossier.id}
-                  taches={courante.taches.map((tache) => ({ id: tache.id, libelle: tache.libelle, obligatoire: tache.obligatoire, faite: tache.faite }))}
-                  pieces={courante.pieces.map((piece) => ({ id: piece.id, libelle: piece.libelle, obligatoire: piece.obligatoire, recue: piece.recue, fichier: Boolean(piece.fichierChemin) }))}
-                  issues={courante.issues.map((issue) => ({ id: issue.id, libelle: issue.libelle, effet: issue.effet }))}
-                  attentePaiement={typeRequis && !paiementPresent ? labelTypePaiement(typeRequis) : null}
-                  peutAgir={peutAgir}
-                  peutCloturer={peutCloturer(user, courante)}
-                  peutEncaisser={peutEncaisser(user)}
-                  peutRevenir={retourAutorise && dossier.etapes.some((etape) => etape.rang < courante.rang && etape.statut === "CLOTUREE") && peutCloturer(user, courante)}
-                  peutAjouter={documentsLibres && peutAgir}
-                />
+                <p className="px-6 py-5 text-sm text-ink/60">
+                  Cette étape est suivie par {labelRoles(rolesDeLEtape(courante)) || "l'équipe"}. Elle ne fait pas partie de vos missions : tâches et pièces restent masquées.
+                </p>
               )}
             </article>
           ) : (
@@ -325,8 +602,8 @@ export default async function DossierPage({
                   {dossier.statut === "RELANCE" ? <Repeat size={20} /> : <CheckCircle2 size={20} />}
                 </span>
                 <div>
-                  <h2 className="text-lg font-bold">{STATUTS[dossier.statut]}</h2>
-                  <p className="text-sm text-ink/55">Aucune étape n'est ouverte sur ce dossier.</p>
+                  <h2 className="text-lg font-bold">{dossier.etapes.every((etape) => etape.statut === "CLOTUREE") ? "Dossier terminé" : STATUTS[dossier.statut]}</h2>
+                  <p className="text-sm text-ink/55">{dossier.etapes.every((etape) => etape.statut === "CLOTUREE") ? "Toutes les étapes sont closes. Le dossier ne revient pas en arrière." : "Aucune étape n'est ouverte sur ce dossier."}</p>
                 </div>
               </div>
               {dossier.statut === "RELANCE" && !lectureSeule ? (
@@ -344,7 +621,7 @@ export default async function DossierPage({
             </article>
           )}
 
-          {avecEcoles ? (
+          {avecEcoles && (voitTout || gereCandidatures || surEtapeEcole) ? (
             <PanneauCandidatures
               dossierId={dossier.id}
               destination={dossier.procedure.destination}
@@ -354,7 +631,7 @@ export default async function DossierPage({
             />
           ) : null}
 
-          {!lectureSeule ? (
+          {!lectureSeule && (lectureEtapes || surMesEtapes) ? (
             <article className="carte" id="documents">
               <div className="mb-4 flex flex-wrap items-center justify-between gap-2">
                 <div>
@@ -362,9 +639,10 @@ export default async function DossierPage({
                   <p className="mt-0.5 text-xs text-ink/50">
                     {documents.filter((document) => document.fichier).length} fichier(s) · {manquantes} manquant(s)
                     {aVerifier ? <span className="font-semibold text-mission"> · {aVerifier} déposé(s) par le client à vérifier</span> : null}
+                    {!voitTout ? <span className="text-ink/40"> · uniquement vos étapes</span> : null}
                   </p>
                 </div>
-                {manquantes > 0 ? (
+                {manquantes > 0 && peutDemanderIci ? (
                   <Formulaire
                     action={relancerPieces}
                     submit={`Demander les ${manquantes} pièce(s) au client`}
@@ -376,11 +654,29 @@ export default async function DossierPage({
                   </Formulaire>
                 ) : null}
               </div>
-              <ListeDocuments documents={documents} vide="Aucun document attendu pour l'instant." peutJoindre peutSignaler={estProduction(user) || aLeRole(user, "ASSISTANTE_ADMINISTRATIVE")} />
+              <ListeDocuments documents={documents} vide="Aucun document sur vos étapes pour l'instant." peutJoindre={peutAgir || voitTout} peutSignaler={estProduction(user) || aLeRole(user, "ASSISTANTE_ADMINISTRATIVE") || peutAgir || voitTout} />
+              {documentsLibres && etapesAvecModele.some((etape) => etape.statut !== "A_VENIR" && peutPiece(user, etape)) ? (
+                <Formulaire action={ajouterDocuments} submit="Ajouter sur cette étape" succes="Documents ajoutés" className="mt-4 grid gap-3 border-t border-ink/10 pt-4">
+                  <Champ label="Étape">
+                    <select className="champ" name="etapeId" required defaultValue={courante?.id ?? ""}>
+                      {etapesAvecModele.filter((etape) => etape.statut !== "A_VENIR" && peutPiece(user, etape)).map((etape) => (
+                        <option key={etape.id} value={etape.id}>{etape.titre}{etape.statut === "CLOTUREE" ? " · close" : ""}</option>
+                      ))}
+                    </select>
+                  </Champ>
+                  <Champ label="Nature">
+                    <select className="champ" name="nature" defaultValue="Dossier">
+                      {["Identité", "Cursus", "Financier", "Visa", "Dossier", "Autre"].map((nature) => <option key={nature}>{nature}</option>)}
+                    </select>
+                  </Champ>
+                  <Champ label="Précision si autre"><input className="champ" name="precision" placeholder="Exemple : passeport" /></Champ>
+                  <Champ label="Fichiers"><input className="champ" type="file" name="fichiers" multiple required /></Champ>
+                </Formulaire>
+              ) : null}
             </article>
           ) : null}
 
-          {!lectureSeule && modules.traductions && (dossier.traductions.length > 0 || documents.some((document) => document.fichier)) ? (
+          {!lectureSeule && (lectureEtapes || surMesEtapes) && modules.traductions && (dossier.traductions.length > 0 || documents.some((document) => document.fichier)) ? (
             <PanneauTraductions
               traductions={dossier.traductions}
               pieces={documents.filter((document) => document.fichier).map((document) => ({ id: document.id, libelle: document.libelle }))}
@@ -516,10 +812,7 @@ export default async function DossierPage({
                           required
                         />
                       </Champ>
-                      <Choix label="Moyen de paiement" name="mode" options={MODES} defaut={MODES[2]?.value} />
-                      <Champ label="Précision">
-                        <input className="champ" name="precision" placeholder="Wave ou Orange Money (comptes séparés), banque…" />
-                      </Champ>
+                      <Choix label="Moyen de paiement" name="mode" options={MODES} colonnes={4} />
                       <Champ label="Référence du reçu">
                         <input className="champ" name="referenceExterne" placeholder="Facultatif" />
                       </Champ>
@@ -530,16 +823,48 @@ export default async function DossierPage({
                   </Tiroir>
                 ) : null}
                 {peutModifierMontant(user) ? (
-                  <Tiroir label="Montant convenu" variante="second" titre="Montant convenu" description="Prix total facturé au client pour ce dossier.">
-                    <Formulaire action={modifierMontantConvenu} submit="Enregistrer" succes="Montant convenu mis à jour" reinitialiser={false}>
-                      <input type="hidden" name="dossierId" value={dossier.id} />
-                      <Champ label="Montant (F CFA)" aide={`Tarif de la procédure : ${franc(dossier.procedure.tarifXof)}`}>
-                        <input className="champ" name="montantConvenu" inputMode="numeric" defaultValue={convenu || ""} />
-                      </Champ>
-                    </Formulaire>
-                  </Tiroir>
+                  <>
+                    <Tiroir label="Montant convenu" variante="second" titre="Montant convenu" description="Prix total facturé au client pour ce dossier.">
+                      <Formulaire action={modifierMontantConvenu} submit="Enregistrer" succes="Montant convenu mis à jour" reinitialiser={false}>
+                        <input type="hidden" name="dossierId" value={dossier.id} />
+                        <Champ label="Montant (F CFA)" aide={`Tarif de la procédure : ${franc(dossier.procedure.tarifXof)}`}>
+                          <input className="champ" name="montantConvenu" inputMode="numeric" defaultValue={convenu || ""} />
+                        </Champ>
+                      </Formulaire>
+                    </Tiroir>
+                    <Tiroir label="Détail tarifs" variante="second" titre="Détail des montants du dossier" description="Distinguez les frais de procédure, les honoraires de service et l'acompte.">
+                      <Formulaire action={enregistrerTarifsDossier} submit="Enregistrer les montants" succes="Montants mis à jour" reinitialiser={false} className="grid gap-3">
+                        <input type="hidden" name="dossierId" value={dossier.id} />
+                        <Champ label="1. Frais de procédure (F CFA)">
+                          <input className="champ" name="fraisProcedureXof" inputMode="numeric" defaultValue={dossier.fraisProcedureXof ?? ""} placeholder="Ex : 250000" />
+                        </Champ>
+                        <Champ label="2. Honoraires de service (F CFA)">
+                          <input className="champ" name="honorairesXof" inputMode="numeric" defaultValue={dossier.honorairesXof ?? ""} placeholder="Ex : 500000" />
+                        </Champ>
+                        <Champ label="3. Acompte convenu (F CFA)">
+                          <input className="champ" name="acomptePrevuXof" inputMode="numeric" defaultValue={dossier.acomptePrevuXof ?? ""} placeholder="Ex : 150000" />
+                        </Champ>
+                      </Formulaire>
+                    </Tiroir>
+                  </>
                 ) : null}
               </div>
+              {dossier.fraisProcedureXof != null || dossier.honorairesXof != null || dossier.acomptePrevuXof != null ? (
+                <dl className="mt-3 grid grid-cols-3 gap-2 rounded-xl bg-paper p-3 text-xs">
+                  <div>
+                    <dt className="text-ink/50">Frais de procédure</dt>
+                    <dd className="font-semibold tabular-nums">{dossier.fraisProcedureXof != null ? franc(dossier.fraisProcedureXof) : "—"}</dd>
+                  </div>
+                  <div>
+                    <dt className="text-ink/50">Honoraires</dt>
+                    <dd className="font-semibold tabular-nums">{dossier.honorairesXof != null ? franc(dossier.honorairesXof) : "—"}</dd>
+                  </div>
+                  <div>
+                    <dt className="text-ink/50">Acompte</dt>
+                    <dd className="font-semibold tabular-nums">{dossier.acomptePrevuXof != null ? franc(dossier.acomptePrevuXof) : "—"}</dd>
+                  </div>
+                </dl>
+              ) : null}
               {modules.factures && dossier.factures.length ? (
                 <ul className="mt-4 grid gap-2 text-sm">
                   {dossier.factures.map((facture) => {
@@ -578,27 +903,59 @@ export default async function DossierPage({
             </article>
           ) : null}
 
-          {courante && !lectureSeule && (peutReaffecter(user) || aLeRole(user, "ASSISTANTE_ADMINISTRATIVE")) ? (
+          {courante && !lectureSeule && (aLeRole(user, "CEO") || peutReaffecter(user)) ? (
             <article className="carte grid gap-4">
               <h2 className="flex items-center gap-2 font-semibold"><AlarmClock size={18} className="text-ink/40" /> Pilotage de l'étape</h2>
-              <Formulaire action={modifierLimite} submit="Changer l'échéance" succes="Échéance mise à jour" boutonClassName="bouton-second">
-                <input type="hidden" name="etapeId" value={courante.id} />
-                <Champ label="Nouvelle échéance">
-                  <input className="champ" type="datetime-local" name="limite" />
-                </Champ>
-              </Formulaire>
-              {peutReaffecter(user) ? (
-                <Formulaire action={reaffecter} submit="Réaffecter" succes="Étape réaffectée, la personne est prévenue" boutonClassName="bouton-second">
+              {aLeRole(user, "CEO") ? (
+                <Formulaire action={modifierLimite} submit="Changer l'échéance" succes="Échéance mise à jour" boutonClassName="bouton-second">
                   <input type="hidden" name="etapeId" value={courante.id} />
-                  <Champ label="Confier l'étape à">
-                    <select className="champ" name="userId" required defaultValue={courante.responsableId ?? ""}>
-                      {utilisateurs.map((item) => (
-                        <option key={item.id} value={item.id}>{nomComplet(item)} · {labelRolesCompte(item.role, item.autresRoles)}</option>
-                      ))}
-                    </select>
+                  <Champ label="Nouvelle échéance">
+                    <input className="champ" type="datetime-local" name="limite" />
                   </Champ>
                 </Formulaire>
               ) : null}
+              {peutReaffecter(user) ? (
+                <Formulaire action={reaffecter} submit="Réaffecter / Déléguer" succes="Étape réaffectée, les personnes sont prévenues" boutonClassName="bouton-second">
+                  <input type="hidden" name="etapeId" value={courante.id} />
+                  <Champ label="Confier / déléguer l'étape à (plusieurs choix possibles)" aide={`Profils de l'étape : ${labelRoles(rolesDeLEtape(courante)) || "aucun"}. Un autre profil sera traité comme délégation.`}>
+                    <div className="grid max-h-48 gap-1.5 overflow-y-auto rounded-xl border border-ink/10 p-2.5 text-sm">
+                      {([...utilisateurs].sort((a, b) => {
+                        const roles = rolesDeLEtape(courante);
+                        const score = (item: typeof a) => (chargeEtape(item, roles) ? 0 : 1);
+                        return score(a) - score(b) || nomComplet(a).localeCompare(nomComplet(b), "fr");
+                      })).map((item) => {
+                        const selectionnes = new Set(
+                          courante.deleguesIds
+                            ? courante.deleguesIds.split(",").filter(Boolean)
+                            : courante.responsableId
+                              ? [courante.responsableId]
+                              : [],
+                        );
+                        const surRole = chargeEtape(item, rolesDeLEtape(courante));
+                        return (
+                          <label key={item.id} className="flex cursor-pointer items-center gap-2 rounded-lg px-1.5 py-1 hover:bg-paper">
+                            <input type="checkbox" name="userId" value={item.id} defaultChecked={selectionnes.has(item.id)} className="h-4 w-4 accent-desk" />
+                            <span className="truncate">
+                              {nomComplet(item)} · <span className="text-xs text-ink/55">{labelRolesCompte(item.role, item.autresRoles)}</span>
+                              {!surRole ? <span className="text-xs text-cap"> · hors rôle</span> : null}
+                            </span>
+                          </label>
+                        );
+                      })}
+                    </div>
+                  </Champ>
+                </Formulaire>
+              ) : null}
+              <Formulaire action={relancerResponsable} submit="Relancer le responsable" succes="Relance envoyée" boutonClassName="bouton-second" className="grid gap-2 border-t border-ink/10 pt-3">
+                <input type="hidden" name="etapeId" value={courante.id} />
+                <Champ label="Message de relance (optionnel)">
+                  <input className="champ" name="message" placeholder="Ex. Merci de traiter en priorité" />
+                </Champ>
+                <label className="flex items-center gap-2 text-xs font-medium text-cap">
+                  <input type="checkbox" name="urgent" className="h-4 w-4 accent-cap" />
+                  Relance urgente (envoie aussi un SMS)
+                </label>
+              </Formulaire>
             </article>
           ) : null}
         </aside>

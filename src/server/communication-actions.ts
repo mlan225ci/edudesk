@@ -13,7 +13,9 @@ import { envoyerPiecesManquantes, refuserDepotClient } from "@/server/engine";
 import { emailValide, envoyerMailDirect, expedierMail } from "@/server/mail";
 import { pieceJointe } from "@/server/pdf-commercial";
 import { lireEntreprise, suiviClientActif, urlPublique } from "@/server/parametres";
-import { voitDirection, voitFinance, estLectureSeule, limiteAuxClientsAttribues, masqueChiffres } from "@/server/permissions";
+import { chargerEtapePourAcces } from "@/server/etape-acces";
+import { aLeRole, voitDirection, voitFinance, estLectureSeule, intervientSurEtape, limiteAuxClientsAttribues, masqueChiffres, peutDemanderPiece, peutPiece } from "@/server/permissions";
+import { envoyerSms } from "@/server/sms";
 import { requireUser } from "@/server/session";
 
 async function urlDuSite() {
@@ -143,90 +145,137 @@ export async function textesCourrier(clientId: string): Promise<{ email: string;
 export async function envoyerCourrier(_etat: EtatAction, formData: FormData): Promise<EtatAction> {
   const user = await requireUser();
   if (user.role === "PARTENAIRE") return { error: "Action réservée aux collaborateurs." };
-  const clientId = String(formData.get("clientId") ?? "").trim();
+  const clientIdsBruts = formData
+    .getAll("clientIds")
+    .map((v) => String(v).trim())
+    .filter(Boolean);
+  const clientIdUnique = String(formData.get("clientId") ?? "").trim();
+  const clientIds = Array.from(new Set(clientIdsBruts.length > 0 ? clientIdsBruts : clientIdUnique ? [clientIdUnique] : []));
   const emailSaisi = String(formData.get("email") ?? "").trim();
-  let destinataire = "";
-  let dossierId = "";
-  let entiteId = "";
-  if (clientId) {
-    const client = await prisma.client.findUnique({
-      where: { id: clientId },
-      select: { id: true, email: true, responsableId: true },
+
+  type Cible = { destinataire: string; dossierId: string; entiteId: string };
+  const cibles: Cible[] = [];
+
+  if (clientIds.length > 0) {
+    if (clientIds.length > 50) return { error: "Maximum 50 destinataires par envoi." };
+    const clients = await prisma.client.findMany({
+      where: { id: { in: clientIds } },
+      select: { id: true, email: true, responsableId: true, prenom: true, nom: true },
     });
-    if (!client) return { error: "Client introuvable." };
-    if (limiteAuxClientsAttribues(user) && client.responsableId !== user.id) return { error: "Ce client ne vous est pas attribué." };
-    if (!emailValide(client.email)) return { error: "Ce client n'a pas d'adresse e-mail valide." };
-    destinataire = client.email!.trim();
-    entiteId = client.id;
-    dossierId = String(formData.get("dossierId") ?? "").trim();
-    if (dossierId) {
-      const dossier = await prisma.dossier.findFirst({ where: { id: dossierId, clientId: client.id }, select: { id: true } });
-      if (!dossier) return { error: "Ce dossier n'appartient pas à ce client." };
+    if (clients.length === 0) return { error: "Client introuvable." };
+    const dossierIdUnique = clientIds.length === 1 ? String(formData.get("dossierId") ?? "").trim() : "";
+    for (const client of clients) {
+      if (limiteAuxClientsAttribues(user) && client.responsableId !== user.id) {
+        if (clients.length === 1) return { error: "Ce client ne vous est pas attribué." };
+        continue;
+      }
+      if (!emailValide(client.email)) {
+        if (clients.length === 1) return { error: "Ce client n'a pas d'adresse e-mail valide." };
+        continue;
+      }
+      let dossierId = "";
+      if (dossierIdUnique) {
+        const dossier = await prisma.dossier.findFirst({ where: { id: dossierIdUnique, clientId: client.id }, select: { id: true } });
+        if (!dossier) return { error: "Ce dossier n'appartient pas à ce client." };
+        dossierId = dossier.id;
+      }
+      cibles.push({ destinataire: client.email!.trim(), dossierId, entiteId: client.id });
     }
+    if (cibles.length === 0) return { error: "Aucun des clients sélectionnés n'a d'adresse e-mail valide." };
   } else {
-    if (!emailValide(emailSaisi)) return { error: "Choisissez un client, ou indiquez une adresse e-mail valide." };
-    destinataire = emailSaisi;
+    const adresses = Array.from(
+      new Set(
+        emailSaisi
+          .split(/[,;\n\s]+/)
+          .map((s) => s.trim())
+          .filter(Boolean),
+      ),
+    );
+    if (adresses.length === 0) return { error: "Choisissez au moins un client, ou indiquez une adresse e-mail valide." };
+    if (adresses.length > 50) return { error: "Maximum 50 destinataires par envoi." };
+    const invalide = adresses.find((a) => !emailValide(a));
+    if (invalide) return { error: `Adresse e-mail invalide : ${invalide}.` };
+    for (const adresse of adresses) cibles.push({ destinataire: adresse, dossierId: "", entiteId: "" });
   }
+
   const sujet = String(formData.get("sujet") ?? "").replace(/\s+/g, " ").trim();
-  let corps = String(formData.get("corps") ?? "").replace(/\r/g, "").trim();
+  const corpsBase = String(formData.get("corps") ?? "").replace(/\r/g, "").trim();
   const modele = String(formData.get("modele") ?? "");
   if (!sujet) return { error: "Indiquez l'objet de l'e-mail." };
   if (sujet.length > 200) return { error: "L'objet ne peut pas dépasser 200 caractères." };
-  if (!corps) return { error: "Écrivez le message." };
-  if (corps.length > 8000) return { error: "Le message ne peut pas dépasser 8 000 caractères." };
+  if (!corpsBase) return { error: "Écrivez le message." };
+  if (corpsBase.length > 8000) return { error: "Le message ne peut pas dépasser 8 000 caractères." };
 
-  let piece: string | null = null;
-  if (dossierId && modele === "client_devis") {
-    const devis = await prisma.devis.findFirst({
-      where: { dossierId, statut: { not: "REFUSE" } },
-      orderBy: { creeLe: "desc" },
-      select: { id: true },
-    });
-    if (devis) piece = `devis:${devis.id}`;
-  }
-  if (!piece && /ci-joint/i.test(corps)) corps = corps.replace(/trouver ci-joint/gi, "trouver ci-dessous");
-  const fichier = await pieceJointe(piece);
-  const ligne = await prisma.notificationMail.create({
-    data: {
-      destinataire,
-      type: "CLIENT",
-      dossierId: dossierId || null,
-      sujet,
-      corps,
-      pieceJointe: piece,
-    },
-  });
-  try {
-    const resultat = await envoyerMailDirect({
-      a: destinataire,
-      sujet,
-      corps,
-      pieces: fichier ? [fichier] : [],
-    });
-    await prisma.notificationMail.update({ where: { id: ligne.id }, data: { statut: resultat.statut, envoyeLe: new Date(), erreur: null } });
-    if (resultat.statut === "JOURNAL") {
-      revalidatePath("/", "layout");
-      return { error: "Aucun serveur e-mail branché (Paramètres › E-mail) : l'envoi a seulement été journalisé." };
+  let envoyes = 0;
+  let journalises = 0;
+  let echecs = 0;
+  let derniereErreur = "";
+
+  for (const cible of cibles) {
+    let piece: string | null = null;
+    if (cible.dossierId && modele === "client_devis") {
+      const devis = await prisma.devis.findFirst({
+        where: { dossierId: cible.dossierId, statut: { not: "REFUSE" } },
+        orderBy: { creeLe: "desc" },
+        select: { id: true },
+      });
+      if (devis) piece = `devis:${devis.id}`;
     }
-  } catch (erreur) {
-    const detail = erreur instanceof Error ? erreur.message : "Erreur inconnue";
-    await prisma.notificationMail.update({ where: { id: ligne.id }, data: { statut: "ECHEC", erreur: detail.slice(0, 500) } });
-    revalidatePath("/", "layout");
-    return { error: `Le serveur a refusé l'envoi : ${detail}.` };
+    let corps = corpsBase;
+    if (!piece && /ci-joint/i.test(corps)) corps = corps.replace(/trouver ci-joint/gi, "trouver ci-dessous");
+    const fichier = await pieceJointe(piece);
+    const ligne = await prisma.notificationMail.create({
+      data: {
+        destinataire: cible.destinataire,
+        type: "CLIENT",
+        dossierId: cible.dossierId || null,
+        sujet,
+        corps,
+        pieceJointe: piece,
+      },
+    });
+    try {
+      const resultat = await envoyerMailDirect({
+        a: cible.destinataire,
+        sujet,
+        corps,
+        pieces: fichier ? [fichier] : [],
+      });
+      await prisma.notificationMail.update({ where: { id: ligne.id }, data: { statut: resultat.statut, envoyeLe: new Date(), erreur: null } });
+      if (resultat.statut === "JOURNAL") journalises++;
+      else envoyes++;
+    } catch (erreur) {
+      const detail = erreur instanceof Error ? erreur.message : "Erreur inconnue";
+      await prisma.notificationMail.update({ where: { id: ligne.id }, data: { statut: "ECHEC", erreur: detail.slice(0, 500) } });
+      echecs++;
+      derniereErreur = detail;
+    }
   }
+
+  const premiereCible = cibles[0];
   await prisma.audit.create({
     data: {
       userId: user.id,
       action: "COURRIER",
-      entite: dossierId ? "Dossier" : entiteId ? "Client" : "Mail",
-      entiteId: dossierId || entiteId || ligne.id,
-      detail: `${sujet} → ${destinataire}`.slice(0, 300),
+      entite: cibles.length === 1 ? (premiereCible.dossierId ? "Dossier" : premiereCible.entiteId ? "Client" : "Mail") : "Mail",
+      entiteId: cibles.length === 1 ? premiereCible.dossierId || premiereCible.entiteId || "lot" : "lot",
+      detail:
+        cibles.length === 1
+          ? `${sujet} → ${premiereCible.destinataire}`.slice(0, 300)
+          : `${sujet} → ${cibles.length} destinataires (${envoyes} envoyés, ${echecs} échecs)`.slice(0, 300),
     },
   });
   revalidatePath("/", "layout");
-  const envoi = await prisma.notificationMail.findUnique({ where: { id: ligne.id } });
-  if (envoi?.statut === "ECHEC") return { error: `Le serveur a refusé l'envoi : ${envoi.erreur ?? "erreur inconnue"}.` };
-  if (envoi?.statut === "JOURNAL") return { error: "Aucun serveur e-mail branché (Paramètres › E-mail) : l'envoi a seulement été journalisé." };
+
+  if (echecs > 0 && envoyes === 0 && journalises === 0) {
+    return { error: `Le serveur a refusé l'envoi : ${derniereErreur || "erreur inconnue"}.` };
+  }
+  if (echecs > 0) {
+    return { error: `${envoyes} envoyé(s), ${echecs} en échec (${derniereErreur}).` };
+  }
+  if (journalises > 0 && envoyes === 0) {
+    return { error: "Aucun serveur e-mail branché (Paramètres › E-mail) : l'envoi a seulement été journalisé." };
+  }
   return null;
 }
 
@@ -287,8 +336,12 @@ export async function validerDepot(pieceId: string) {
   const user = await requireUser();
   if (estLectureSeule(user)) return { error: "Ce profil consulte seulement. Les modifications et les suppressions sont fermées." };
   if (user.role === "PARTENAIRE") return;
-  const piece = await prisma.pieceDossier.findUnique({ where: { id: pieceId } });
+  const piece = await prisma.pieceDossier.findUnique({ where: { id: pieceId }, include: { etape: true } });
   if (!piece || piece.recue || !piece.fichierChemin) return;
+  if (piece.etape) {
+    const etapeAcces = await chargerEtapePourAcces(piece.etape.id);
+    if (!etapeAcces || !peutPiece(user, etapeAcces)) return { error: "Vous ne validez pas de documents sur cette étape." };
+  }
   await prisma.pieceDossier.update({ where: { id: piece.id }, data: { recue: true, recueLe: new Date(), recueParId: user.id } });
   await prisma.audit.create({ data: { userId: user.id, action: "PIECE_RECUE", entite: "Dossier", entiteId: piece.dossierId, detail: `${piece.libelle} (dépôt client validé)` } });
   revalidatePath("/", "layout");
@@ -298,6 +351,12 @@ export async function refuserDepot(pieceId: string) {
   const user = await requireUser();
   if (estLectureSeule(user)) return { error: "Ce profil consulte seulement. Les modifications et les suppressions sont fermées." };
   if (user.role === "PARTENAIRE") return;
+  const piece = await prisma.pieceDossier.findUnique({ where: { id: pieceId }, include: { etape: true } });
+  if (!piece) return;
+  if (piece.etape) {
+    const etapeAcces = await chargerEtapePourAcces(piece.etape.id);
+    if (!etapeAcces || !peutPiece(user, etapeAcces)) return { error: "Vous ne refusez pas de documents sur cette étape." };
+  }
   const chemin = await refuserDepotClient({ pieceId, actor: user });
   if (chemin) await unlink(path.join(process.cwd(), "storage", "pieces", path.basename(chemin))).catch(() => undefined);
   revalidatePath("/", "layout");
@@ -307,12 +366,61 @@ export async function relancerPieces(_etat: EtatAction, formData: FormData): Pro
   const user = await requireUser();
   if (estLectureSeule(user)) return { error: "Ce profil consulte seulement. Les modifications et les suppressions sont fermées." };
   if (user.role === "PARTENAIRE") return { error: "Action réservée aux collaborateurs." };
+  const dossierId = String(formData.get("dossierId") ?? "");
+  const dossier = await prisma.dossier.findUnique({
+    where: { id: dossierId },
+    select: { etapes: { select: { id: true, statut: true } } },
+  });
+  const etapeCouranteId = dossier?.etapes.find((etape) => etape.statut === "EN_COURS")?.id;
+  const etapeCourante = etapeCouranteId ? await chargerEtapePourAcces(etapeCouranteId) : null;
+  const surEtape = etapeCourante ? intervientSurEtape(user, etapeCourante) : false;
+  if (
+    !aLeRole(user, "RESPONSABLE_COMMERCIALE", "ASSISTANTE_ADMINISTRATIVE", "CEO", "ADMINISTRATEUR") &&
+    !peutDemanderPiece(user) &&
+    !surEtape
+  ) {
+    return { error: "Les e-mails de relance sont réservés à la responsable commerciale, à l'assistante, à la direction ou aux rôles de l'étape en cours." };
+  }
   const resultat = await envoyerPiecesManquantes({
-    dossierId: String(formData.get("dossierId") ?? ""),
+    dossierId,
     actor: user,
     baseUrl: await urlDuSite(),
   });
   if (!resultat.ok) return { error: resultat.error };
   revalidatePath("/", "layout");
+  return null;
+}
+
+/** COM-2 : Relance groupée de prospects (10 à 20 à la fois) avec un envoi individuel par prospect (jamais en copie). */
+export async function relancerProspectsEnMasse(_etat: EtatAction, formData: FormData): Promise<EtatAction> {
+  const user = await requireUser();
+  if (estLectureSeule(user)) return { error: "Ce profil consulte seulement." };
+  if (!aLeRole(user, "RESPONSABLE_COMMERCIALE", "COMMERCIAL", "ASSISTANTE_ADMINISTRATIVE", "CEO", "ADMINISTRATEUR")) {
+    return { error: "Action réservée à l'équipe commerciale et à la direction." };
+  }
+  const ids = [...new Set(formData.getAll("prospectId").map((v) => String(v).trim()).filter(Boolean))];
+  if (ids.length === 0) return { error: "Sélectionnez au moins un prospect." };
+  if (ids.length > 25) return { error: "Limitez chaque lot à 25 prospects au maximum (recommandé : 10 à 20)." };
+  const canal = String(formData.get("canal") ?? "EMAIL");
+  const sujet = String(formData.get("sujet") ?? "").trim() || "Suivi de votre projet d'études · EduDesk";
+  const message = String(formData.get("message") ?? "").trim();
+  if (message.length < 5) return { error: "Rédigez un message d'au moins 5 caractères." };
+
+  const prospects = await prisma.prospect.findMany({ where: { id: { in: ids } } });
+  let envoyes = 0;
+  for (const p of prospects) {
+    const textePerso = message.replace(/\{\{prenom\}\}/gi, p.prenom).replace(/\{\{nom\}\}/gi, p.nom);
+    if (canal === "SMS") {
+      if (!p.telephone) continue;
+      await envoyerSms(p.telephone, textePerso).catch(() => undefined);
+      envoyes += 1;
+    } else {
+      if (!p.email || !emailValide(p.email)) continue;
+      await envoyerMailDirect({ a: p.email, sujet, corps: textePerso }).catch(() => undefined);
+      envoyes += 1;
+    }
+  }
+  if (envoyes === 0) return { error: canal === "SMS" ? "Aucun numéro de téléphone valide." : "Aucune adresse e-mail valide parmi les prospects choisis." };
+  revalidatePath("/prospects");
   return null;
 }

@@ -14,6 +14,57 @@ import { useRaccourciAction, useRaccourcis } from "@/components/raccourcis-burea
 
 const Recherche = dynamic(() => import("@/components/recherche"), { ssr: false });
 
+type Alerte = { id: string; titre: string; message: string; lien: string | null };
+
+function FenetreAlertes() {
+  const [file, setFile] = useState<Alerte[]>([]);
+  const [masques, setMasques] = useState<string[]>([]);
+  useEffect(() => {
+    const stockes = sessionStorage.getItem("edudesk-alertes-vues");
+    if (stockes) {
+      try {
+        const lu = JSON.parse(stockes);
+        if (Array.isArray(lu)) setMasques(lu.filter((item) => typeof item === "string"));
+      } catch {
+        sessionStorage.removeItem("edudesk-alertes-vues");
+      }
+    }
+  }, []);
+  useEffect(() => {
+    let arret = false;
+    const charger = async () => {
+      const reponse = await fetch("/api/notifications/recentes");
+      if (!reponse.ok) return;
+      const data = (await reponse.json()) as { lignes?: Alerte[] };
+      if (!arret && Array.isArray(data.lignes)) setFile(data.lignes);
+    };
+    charger();
+    const timer = window.setInterval(charger, 20000);
+    return () => {
+      arret = true;
+      window.clearInterval(timer);
+    };
+  }, []);
+  const visible = file.find((item) => !masques.includes(item.id));
+  if (!visible) return null;
+  const fermer = () => {
+    const suite = [...masques, visible.id].slice(-40);
+    setMasques(suite);
+    sessionStorage.setItem("edudesk-alertes-vues", JSON.stringify(suite));
+  };
+  return (
+    <aside className="fixed right-4 bottom-4 z-50 grid w-[min(22rem,calc(100vw-2rem))] gap-2 rounded-2xl border border-ink/10 bg-white p-4 shadow-xl shadow-ink/15">
+      <p className="text-[11px] font-semibold tracking-wide text-desk uppercase">Nouvelle tâche</p>
+      <p className="font-semibold">{visible.titre}</p>
+      <p className="line-clamp-3 text-sm text-ink/70">{visible.message}</p>
+      <div className="flex justify-end gap-2">
+        <button type="button" className="bouton-fantome" onClick={fermer}>Plus tard</button>
+        <Link href={visible.lien || "/notifications"} className="bouton" onClick={fermer}>Ouvrir</Link>
+      </div>
+    </aside>
+  );
+}
+
 function useFermeture<T extends HTMLElement>(ouvert: boolean, fermer: () => void) {
   const ref = useRef<T>(null);
   useEffect(() => {
@@ -84,7 +135,7 @@ export function BarreHaute({
           className="group flex min-w-0 flex-1 items-center gap-2.5 rounded-xl border border-ink/[0.08] bg-paper/70 px-3.5 py-2 text-left text-sm text-ink/45 transition hover:border-ink/15 hover:bg-white md:max-w-md"
         >
           <Search size={17} className="shrink-0" />
-          <span className="truncate">Rechercher un client, un dossier, une page…</span>
+          <span className="truncate">Rechercher un employé, un client, un dossier…</span>
           {label("recherche") !== "Aucun" ? (
             <kbd className="ml-auto hidden rounded-md border border-ink/10 bg-white px-1.5 py-0.5 font-sans text-[11px] text-ink/45 sm:block">{label("recherche")}</kbd>
           ) : null}
@@ -192,6 +243,7 @@ export function BarreHaute({
       ) : null}
 
       {recherche ? <Recherche sections={[...sections, { titre: "Paramètres", liens: parametres }]} fermer={() => setRecherche(false)} /> : null}
+      {notifications ? <FenetreAlertes /> : null}
     </>
   );
 }

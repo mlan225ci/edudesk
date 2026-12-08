@@ -19,7 +19,7 @@ export default async function ReglesPage() {
         surTitre="Paramètres"
         titre="Règles de gestion"
         icone={SlidersHorizontal}
-        description="Réservé au directeur et à l'administrateur système. Chaque règle s'applique dès qu'elle est enregistrée."
+        description="Réservé au directeur et à l'administrateur. Chaque règle s'applique dès qu'elle est enregistrée."
       />
       <ReglesGestion regles={regles} fraisVisa={fraisVisa} />
     </section>

@@ -24,8 +24,9 @@ import {
   X,
 } from "lucide-react";
 import { prisma } from "@/lib/db";
-import { delaiCourt, xof } from "@/lib/format";
-import { ROLES, labelRoles, labelTypePaiement, numerosEtapes, typePourAcompte } from "@/lib/labels";
+import type { Role } from "@prisma/client";
+import { delaiCourt, nomComplet, xof } from "@/lib/format";
+import { ROLES, labelRole, labelRoles, labelTypePaiement, numerosEtapes, typePourAcompte } from "@/lib/labels";
 import { BoutonEnvoi, FormAction, Formulaire } from "@/components/formulaire";
 import { Tiroir } from "@/components/tiroir";
 import { Badge, Champ, EnTete, Info } from "@/components/ui";
@@ -41,7 +42,7 @@ import {
   supprimerEtapeModele,
   supprimerProcedure,
 } from "@/server/procedures";
-import { aLeRole, peutParametrer } from "@/server/permissions";
+import { aLeRole, filtreParRoles, peutParametrer } from "@/server/permissions";
 import { requireUser } from "@/server/session";
 
 const ACOMPTES = [
@@ -49,6 +50,9 @@ const ACOMPTES = [
   { value: "DOSSIER", label: "Acompte d'ouverture" },
   { value: "SCOLARITE", label: "Acompte de scolarité" },
   { value: "FRAIS", label: "Frais" },
+  { value: "BASSIN", label: "Honoraires de soumission" },
+  { value: "INVITATION", label: "Honoraires d'invitation" },
+  { value: "PASSEPORT", label: "Dépôt du passeport" },
 ];
 
 const JALONS = [
@@ -70,17 +74,32 @@ export async function generateMetadata({ params }: { params: Promise<{ id: strin
   return { title: procedure?.nom ?? "Procédure" };
 }
 
-function CasesRoles({ coches = [] }: { coches?: string[] }) {
+function CasesRoles({
+  coches = [],
+  titulaires = {},
+}: {
+  coches?: string[];
+  titulaires?: Record<string, string[]>;
+}) {
   return (
     <fieldset className="etiquette">
-      <legend className="mb-1.5">Qui s'en occupe ?</legend>
+      <legend className="mb-1.5">Qui s&apos;en occupe ?</legend>
+      <p className="mb-2 text-xs text-ink/55">Cocher ou décocher un rôle met immédiatement à jour les droits sur tous les dossiers ouverts : accès donné à l&apos;ajout, retiré au retrait (tâches, pièces, clôture, etc.). Le nom affiché est celui du compte qui porte réellement ce rôle.</p>
       <div className="grid grid-cols-2 gap-2">
-        {ROLES.filter((role) => role.value !== "PARTENAIRE").map((role) => (
-          <label key={role.value} className="flex cursor-pointer items-center gap-2 rounded-xl border border-ink/10 px-3 py-2 text-xs font-medium has-checked:border-desk has-checked:bg-desk/[0.05]">
-            <input type="checkbox" name="roles" value={role.value} className="accent-desk" defaultChecked={coches.includes(role.value)} />
-            {role.label}
-          </label>
-        ))}
+        {ROLES.filter((role) => role.value !== "PARTENAIRE").map((role) => {
+          const gens = titulaires[role.value] ?? [];
+          return (
+            <label key={role.value} className="flex cursor-pointer items-start gap-2 rounded-xl border border-ink/10 px-3 py-2 text-xs font-medium has-checked:border-desk has-checked:bg-desk/[0.05]">
+              <input type="checkbox" name="roles" value={role.value} className="mt-0.5 accent-desk" defaultChecked={coches.includes(role.value)} />
+              <span className="min-w-0">
+                <span className="block">{role.label}</span>
+                <span className={`block font-normal ${gens.length ? "text-ink/55" : "text-cap"}`}>
+                  {gens.length ? gens.join(", ") : "Aucun compte"}
+                </span>
+              </span>
+            </label>
+          );
+        })}
       </div>
     </fieldset>
   );
@@ -131,6 +150,30 @@ export default async function ProcedurePage({ params }: { params: Promise<{ id: 
   if (!procedure) notFound();
   const direction = aLeRole(user, "CEO", "ADMINISTRATEUR", "ADMINISTRATEUR_SYSTEME");
   const numeros = numerosEtapes(procedure.etapes);
+  const rolesUtilises = Array.from(
+    new Set(procedure.etapes.flatMap((etape) => etape.roles.split(",").map((role) => role.trim()).filter(Boolean))),
+  ) as Role[];
+  const titulairesActifs = rolesUtilises.length
+    ? await prisma.user.findMany({
+        where: { actif: true, ...filtreParRoles(rolesUtilises) },
+        select: { prenom: true, nom: true, role: true, autresRoles: true },
+        orderBy: { prenom: "asc" },
+      })
+    : [];
+  const titulairesParRole: Record<string, string[]> = {};
+  for (const role of ROLES.map((item) => item.value)) {
+    titulairesParRole[role] = titulairesActifs
+      .filter((compte) => compte.role === role || compte.autresRoles.includes(role))
+      .sort((a, b) => {
+        // Rôle principal d'abord : évite d'afficher un Informaticien 2 comme « Responsable production ».
+        const score = (compte: typeof a) => (compte.role === role ? 0 : 1);
+        return score(a) - score(b) || nomComplet(a).localeCompare(nomComplet(b), "fr");
+      })
+      .map((compte) => {
+        const principal = compte.role === role;
+        return principal ? nomComplet(compte) : `${nomComplet(compte)} (secondaire)`;
+      });
+  }
   const controles = [
     { ok: procedure.etapes.length > 0, texte: "Au moins une étape" },
     { ok: procedure.etapes.some((etape) => etape.acompte === "DOSSIER"), texte: "Une étape exige l'acompte d'ouverture (contrat signé et acompte confirmé)" },
@@ -146,7 +189,7 @@ export default async function ProcedurePage({ params }: { params: Promise<{ id: 
         titre={procedure.nom}
         icone={Route}
         surTitre={`${procedure.destination} · version ${procedure.version}`}
-        description="Les dossiers déjà ouverts gardent leur copie des étapes ; vos changements valent pour les nouveaux."
+        description="Quand vous ajoutez un rôle à une étape, il reçoit immédiatement l'accès à toute cette partie sur les dossiers encore ouverts. Les tâches et pièces déjà figées sur les dossiers ne sont pas réécrites."
         actions={
           <>
             <Tiroir label="Paramètres" variante="second" icone={<Settings2 size={16} />} titre="Paramètres de la procédure" description={procedure.nom}>
@@ -191,7 +234,7 @@ export default async function ProcedurePage({ params }: { params: Promise<{ id: 
                 </div>
                 <Champ label="Première tâche obligatoire"><input className="champ" name="tache" required /></Champ>
                 <Champ label="Pièce attendue"><input className="champ" name="piece" placeholder="Facultatif" /></Champ>
-                <CasesRoles />
+                <CasesRoles titulaires={titulairesParRole} />
               </Formulaire>
             </Tiroir>
           </>
@@ -244,9 +287,23 @@ export default async function ProcedurePage({ params }: { params: Promise<{ id: 
                       {etape.choixEcole ? <span className="ml-2 align-middle"><Badge ton="mission">Choix de l'école</Badge></span> : null}
                     </h2>
                     <p className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-ink/55">
-                      <span className="flex items-center gap-1"><Users size={13} /> {etape.roles ? labelRoles(etape.roles) : <span className="font-semibold text-cap">Aucun responsable</span>}</span>
+                      <span className="flex items-center gap-1"><Users size={13} /> {etape.roles ? (
+                        <span>
+                          {etape.roles.split(",").filter(Boolean).map((role, index) => {
+                            const gens = titulairesParRole[role] ?? [];
+                            return (
+                              <span key={`${etape.id}-${role}`}>
+                                {index > 0 ? ", " : null}
+                                {labelRole(role as Role)}
+                                <span className="text-ink/45"> ({gens.length ? gens.join(", ") : "aucun compte"})</span>
+                              </span>
+                            );
+                          })}
+                        </span>
+                      ) : <span className="font-semibold text-cap">Aucun responsable</span>}</span>
                       <span className="flex items-center gap-1"><Clock size={13} /> {delaiCourt(etape.delaiHeures)}</span>
                       {paiement ? <span className="flex items-center gap-1 font-semibold text-ink/70"><Wallet size={13} /> {labelTypePaiement(paiement)} exigé</span> : null}
+                      {etape.rolesCloture ? <span>Clôture : {labelRoles(etape.rolesCloture)}</span> : null}
                     </p>
                   </div>
                   <div className="flex items-center gap-1">
@@ -286,7 +343,7 @@ export default async function ProcedurePage({ params }: { params: Promise<{ id: 
                             <span className="block text-xs text-ink/55">L'étape reste ouverte tant qu'aucune école n'est retenue dans le dossier.</span>
                           </span>
                         </label>
-                        <CasesRoles coches={etape.roles.split(",")} />
+                        <CasesRoles coches={etape.roles.split(",")} titulaires={titulairesParRole} />
                       </Formulaire>
                     </Tiroir>
                     <FormAction action={supprimerEtapeModele} succes="Étape supprimée" confirmer={`Supprimer l'étape « ${etape.titre} » ? Les dossiers déjà ouverts ne changent pas.`}>

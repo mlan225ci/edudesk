@@ -1,7 +1,7 @@
 import { prisma } from "@/lib/db";
 import { cleMois, debutMois, labelMois } from "@/lib/format";
 
-export const COMPTES_TRESORERIE = ["571", "521", "558"];
+export const COMPTES_TRESORERIE = ["571", "521", "5581", "5582", "558"];
 
 export async function situationDossiers() {
   const [dossiers, payes] = await Promise.all([

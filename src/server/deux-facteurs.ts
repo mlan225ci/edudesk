@@ -13,8 +13,8 @@ const PAUSE_RENVOI = 60 * 1000;
 const ESSAIS_MAX = 5;
 const PREFIXE = "2fa.role.";
 
-/** Rôles protégés tant qu'aucun réglage n'a été enregistré. */
-export const ROLES_2FA_DEFAUT = new Set<Role>(["CEO", "ADMINISTRATEUR"]);
+/** Aucun rôle n'est bloqué par un code tant que la direction ne l'a pas activé. */
+export const ROLES_2FA_DEFAUT = new Set<Role>();
 
 function empreinte(code: string) {
   const secret = process.env.AUTH_SECRET;

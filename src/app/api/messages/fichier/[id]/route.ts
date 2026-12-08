@@ -2,6 +2,7 @@ import { readFile } from "node:fs/promises";
 import path from "node:path";
 import { NextResponse } from "next/server";
 import { prisma } from "@/lib/db";
+import { aLeRole } from "@/server/permissions";
 import { getUser } from "@/server/session";
 import { REPERTOIRE_MESSAGES, TYPES_MESSAGES } from "@/server/fichiers-messages";
 
@@ -42,10 +43,12 @@ export async function GET(request: Request, context: { params: Promise<{ id: str
   const { id } = await context.params;
   const message = await prisma.message.findUnique({
     where: { id },
-    select: { deId: true, aId: true, fichierChemin: true, fichierNom: true },
+    select: { deId: true, aId: true, fichierChemin: true, fichierNom: true, supprimeLe: true },
   });
   if (message?.fichierChemin) {
     if (message.deId !== user.id && message.aId !== user.id) return new NextResponse("Introuvable", { status: 404 });
+    // Fichier supprimé : conservé pour la trace, accessible à la direction seulement.
+    if (message.supprimeLe && !aLeRole(user, "CEO", "ADMINISTRATEUR", "ADMINISTRATEUR_SYSTEME")) return new NextResponse("Introuvable", { status: 404 });
     return servir(request, message.fichierChemin, message.fichierNom ?? "fichier");
   }
   const groupe = await prisma.messageGroupe.findFirst({

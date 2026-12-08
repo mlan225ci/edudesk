@@ -20,7 +20,7 @@ export const ROLES: { value: Role; label: string }[] = [
   { value: "ADMINISTRATEUR_SYSTEME", label: "Administrateur système" },
   { value: "RESPONSABLE_COMMERCIALE", label: "Responsable commerciale" },
   { value: "COMMERCIAL", label: "Commercial" },
-  { value: "ASSISTANTE_ADMINISTRATIVE", label: "Secrétaire" },
+  { value: "ASSISTANTE_ADMINISTRATIVE", label: "Assistante" },
   { value: "INFORMATICIEN_VISA", label: "Responsable production" },
   { value: "INFORMATICIEN_ECOLE", label: "Informaticien 2" },
   { value: "INFORMATICIEN_FRANCE", label: "Informaticien 3" },
@@ -58,12 +58,15 @@ export const ACTIONS_AUDIT: Record<string, string> = {
   CLIENT_RESTAURE: "Client restauré",
   CLIENT_SUPPRIME: "Client supprimé",
   CLIENT_ATTRIBUE: "Client attribué",
+  CLIENT_FUSIONNE: "Clients fusionnés",
   COMPTE: "Compte utilisateur",
   COMPTE_SUPPRIME: "Compte supprimé",
   CLOTURE_ETAPE: "Étape clôturée",
   PAIEMENT: "Encaissement",
   DEPENSE: "Dépense saisie",
   DEPENSE_ANNULEE: "Dépense annulée",
+  MONTANT_DEPENSE: "Montant de dépense corrigé",
+  MONTANT_PAIEMENT: "Montant d'encaissement corrigé",
   PIECE_RECUE: "Pièce reçue",
   PIECE_CONSULTEE: "Document consulté",
   REAFFECTATION: "Réaffectation",
@@ -71,6 +74,8 @@ export const ACTIONS_AUDIT: Record<string, string> = {
   REORIENTATION: "Réorientation",
   BOUCLE: "Étape reprise",
   MATERIEL: "Matériel ajouté",
+  MATERIEL_SUPPRIME: "Matériel retiré de l'inventaire",
+  DEMANDE_FONDS: "Demande de fonds",
   MONTANT_CONVENU: "Montant convenu modifié",
   TACHE_FAITE: "Tâche faite",
   TACHE_REPRISE: "Tâche rouverte",
@@ -194,26 +199,78 @@ export function categorieDocument(libelle: string) {
 export const MODES: { value: ModePaiement; label: string; compte: string }[] = [
   { value: "ESPECES", label: "Espèces", compte: "571" },
   { value: "VIREMENT", label: "Virement", compte: "521" },
-  { value: "MOBILE_MONEY", label: "Mobile money", compte: "558" },
+  { value: "WAVE", label: "Wave", compte: "5581" },
+  { value: "ORANGE_MONEY", label: "Orange Money", compte: "5582" },
 ];
 
-export function labelMode(mode: ModePaiement) {
+export const JOURNAUX: Record<string, string> = {
+  VTE: "Ventes",
+  CAI: "Caisse",
+  ACH: "Achats",
+  BQ: "Banque",
+  OD: "Opérations diverses",
+  "MNE WAVE": "Monnaie électronique Wave",
+  "MNE ORANGE": "Monnaie électronique Orange",
+  AN: "À nouveau",
+};
+
+function texteCompte(valeur?: string | null) {
+  return (valeur ?? "").normalize("NFD").replace(/\p{M}/gu, "").toLowerCase();
+}
+
+export function labelMode(mode: ModePaiement | null | undefined) {
+  if (!mode) return "À payer";
+  if (mode === "MOBILE_MONEY") return "Mobile money";
   return MODES.find((item) => item.value === mode)?.label ?? mode;
 }
 
 export function compteTresorerie(mode: ModePaiement, precision?: string | null) {
+  if (mode === "WAVE") return "5581";
+  if (mode === "ORANGE_MONEY") return "5582";
   if (mode === "MOBILE_MONEY") {
-    const texte = (precision ?? "").normalize("NFD").replace(/\p{M}/gu, "").toLowerCase();
+    const texte = texteCompte(precision);
     if (texte.includes("wave")) return "5581";
     if (texte.includes("orange")) return "5582";
+    return "558";
   }
   return MODES.find((item) => item.value === mode)?.compte ?? "571";
+}
+
+export function familleReglement(mode: ModePaiement, precision?: string | null) {
+  const compte = compteTresorerie(mode, precision);
+  if (compte === "5581") return "Wave";
+  if (compte === "5582") return "Orange Money";
+  if (compte === "558") return "Mobile money non ventilé";
+  return labelMode(mode);
+}
+
+export function libelleReglement(mode: ModePaiement, precision?: string | null) {
+  const famille = familleReglement(mode, precision);
+  if (mode === "WAVE" || mode === "ORANGE_MONEY" || mode === "MOBILE_MONEY") return famille;
+  return precision ? `${famille} · ${precision}` : famille;
+}
+
+export function journalEncaissement(mode: ModePaiement, precision?: string | null) {
+  const compte = compteTresorerie(mode, precision);
+  if (compte === "5581") return "MNE WAVE";
+  if (compte === "5582") return "MNE ORANGE";
+  if (mode === "VIREMENT") return "BQ";
+  return "CAI";
+}
+
+export function journalDepense(categorie: CategorieDepense, mode: ModePaiement, precision?: string | null) {
+  if (categorie === "SALAIRES" || categorie === "IMPOTS" || categorie === "CHARGES_SOCIALES") return "OD";
+  const journal = journalEncaissement(mode, precision);
+  return journal === "CAI" ? "ACH" : journal;
 }
 
 export const TYPES_PAIEMENT: { value: TypePaiement; label: string }[] = [
   { value: "ACOMPTE_DOSSIER", label: "Acompte d'ouverture" },
   { value: "ACOMPTE_SCOLARITE", label: "Acompte de scolarité" },
   { value: "FRAIS", label: "Frais de procédure" },
+  { value: "HONORAIRES_BASSIN", label: "Honoraires de soumission" },
+  { value: "HONORAIRES_INVITATION", label: "Honoraires d'invitation" },
+  { value: "DEPOT_PASSEPORT", label: "Dépôt du passeport" },
   { value: "AUTRE", label: "Autre encaissement" },
 ];
 
@@ -225,6 +282,9 @@ export function typePourAcompte(acompte: AcompteExige): TypePaiement | null {
   if (acompte === "DOSSIER") return "ACOMPTE_DOSSIER";
   if (acompte === "SCOLARITE") return "ACOMPTE_SCOLARITE";
   if (acompte === "FRAIS") return "FRAIS";
+  if (acompte === "BASSIN") return "HONORAIRES_BASSIN";
+  if (acompte === "INVITATION") return "HONORAIRES_INVITATION";
+  if (acompte === "PASSEPORT") return "DEPOT_PASSEPORT";
   return null;
 }
 
@@ -232,9 +292,10 @@ export const COMPTES: Record<string, string> = {
   "101": "Capital",
   "571": "Caisse",
   "521": "Banque",
-  "558": "Mobile money",
+  "558": "Mobile money non ventilé",
   "5581": "Wave",
   "5582": "Orange Money",
+  "664": "Charges fiscales et sociales",
   "411": "Clients",
   "706": "Prestations de services",
   "605": "Fournitures",
@@ -262,7 +323,10 @@ export const CATEGORIES_DEPENSE: { value: CategorieDepense; label: string; compt
   { value: "FRAIS_CONSULAIRES", label: "Frais consulaires", compte: "638" },
   { value: "COMMISSION", label: "Commission partenaire", compte: "632" },
   { value: "FRAIS_BANCAIRES", label: "Frais bancaires", compte: "631" },
+  { value: "FRAIS_WAVE", label: "Frais Wave", compte: "631" },
+  { value: "FRAIS_ORANGE", label: "Frais Orange Money", compte: "631" },
   { value: "IMPOTS", label: "Impôts et taxes", compte: "641" },
+  { value: "CHARGES_SOCIALES", label: "Charges fiscales et sociales", compte: "664" },
   { value: "AUTRE", label: "Autre dépense", compte: "658" },
 ];
 
@@ -289,7 +353,18 @@ export const TYPES_CONGE: { value: TypeConge; label: string }[] = [
   { value: "CONGE", label: "Congé" },
   { value: "MALADIE", label: "Maladie" },
   { value: "PERMISSION", label: "Permission" },
+  { value: "FORMATION", label: "Formation" },
+  { value: "DEPLACEMENT", label: "Déplacement" },
 ];
+
+export const PRECISIONS_DEPLACEMENT = [
+  { value: "Administratif", label: "Administratif" },
+  { value: "Professionnel", label: "Professionnel" },
+];
+
+export function estAgenceOuEcole(type: string) {
+  return /école|ecole|agence|relais/i.test(type);
+}
 
 export function labelTypeConge(type: TypeConge) {
   return TYPES_CONGE.find((item) => item.value === type)?.label ?? type;

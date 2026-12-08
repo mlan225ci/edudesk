@@ -12,7 +12,7 @@ import { BoutonEnvoi, FormAction, Formulaire } from "@/components/formulaire";
 import { Tiroir } from "@/components/tiroir";
 import { Badge, EnTete, Vide } from "@/components/ui";
 import { modifierEcole, supprimerEcole } from "@/server/ecoles";
-import { peutEcoles } from "@/server/permissions";
+import { peutEcoles, voitEcoles } from "@/server/permissions";
 import { requireUser } from "@/server/session";
 
 export async function generateMetadata({ params }: { params: Promise<{ id: string }> }) {
@@ -25,7 +25,7 @@ export default async function EcolePage({ params }: { params: Promise<{ id: stri
   const user = await requireUser();
   const __masque = await sessionMasqueChiffres();
   const franc = (n: number) => (__masque ? "••••" : xof(n));
-  if (user.role === "PARTENAIRE") redirect("/dossiers");
+  if (user.role === "PARTENAIRE" || !voitEcoles(user)) redirect("/missions");
   const { id } = await params;
   const [ecole, procedures] = await Promise.all([
     prisma.ecole.findUnique({

@@ -517,6 +517,7 @@ type DonneesFacture = {
   conditions: string | null;
   annuleeLe: Date | null;
   motifAnnulation: string | null;
+  rectificatif: boolean;
   paiements: Paiement[];
 };
 
@@ -557,7 +558,7 @@ async function rendreFacture(facture: DonneesFacture, masquer = false): Promise<
   const { paiements } = facture;
   const regle = paiements.reduce((somme, paiement) => somme + paiement.montant, 0);
   const etat = etatFacture({ montant: facture.montant, regle, annuleeLe: facture.annuleeLe, echeanceLe: facture.echeanceLe });
-  const pdf = await Gabarit.creer("Facture", facture.numero, `Facture ${facture.numero} – ${facture.client.nom}`, facture.libelle, masquer);
+  const pdf = await Gabarit.creer(facture.rectificatif ? "Facture rectificative" : "Facture", facture.numero, `Facture ${facture.numero} – ${facture.client.nom}`, facture.libelle, masquer);
 
   const details: [string, string][] = [["Date d'émission", formatJour(facture.creeLe)]];
   if (facture.paiementNumero) details.push(["Paiement", facture.paiementNumero]);
@@ -583,6 +584,7 @@ async function rendreFacture(facture: DonneesFacture, masquer = false): Promise<
     pdf.rubriques([{ titre: "Facture annulée", texte: `Annulée le ${formatJour(facture.annuleeLe)}${facture.motifAnnulation ? ` : ${facture.motifAnnulation}` : "."}` }]);
   } else {
     pdf.rubriques([
+      ...(facture.rectificatif ? [{ titre: "Rectificatif", texte: "Ce reçu remplace le précédent. L'écriture d'annulation et la nouvelle écriture sont passées au journal." }] : []),
       { titre: "Conditions", texte: facture.conditions ?? "" },
       { titre: "Modalités de paiement", texte: regle < facture.montant ? pdf.reglages.modalitesPaiement : "" },
     ]);
@@ -644,6 +646,7 @@ export async function pdfFacture(factureId: string, masquer = false): Promise<Fi
     conditions: facture.conditions,
     annuleeLe: facture.annuleeLe,
     motifAnnulation: facture.motifAnnulation,
+    rectificatif: facture.rectificatif,
     paiements: (facture.paiement ? [facture.paiement] : facture.reglements).map((paiement) => ({
       date: paiement.dateEncaissement,
       numero: paiement.numero,
@@ -690,6 +693,7 @@ export async function pdfExemple(type: "devis" | "facture", masquer = false): Pr
     conditions: reglages.conditionsFacture || null,
     annuleeLe: null,
     motifAnnulation: null,
+    rectificatif: false,
     paiements: [{ date: aujourdHui, numero: "PAY-EXEMPLE", mode: "Mobile money · Wave", reference: null, montant: 340000 }],
   }, masquer);
 }

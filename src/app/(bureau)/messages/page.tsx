@@ -7,7 +7,7 @@ import { ColonneDiscussions, ConversationGroupe } from "@/components/groupe-chat
 import { Conversation, type Contact } from "@/components/messagerie";
 import { Vide } from "@/components/ui";
 import { listerGroupes, lireFilGroupe } from "@/server/groupes";
-import { estLectureSeule } from "@/server/permissions";
+import { aLeRole, estLectureSeule } from "@/server/permissions";
 import { requireUser } from "@/server/session";
 import { nomComplet } from "@/lib/format";
 import { diffuser, INCLURE_FLUX, versFlux } from "@/server/temps-reel";
@@ -34,7 +34,7 @@ export default async function MessagesPage({ searchParams }: { searchParams: Pro
       where: { OR: [{ deId: user.id }, { aId: user.id }] },
       orderBy: { creeLe: "desc" },
       take: 400,
-      select: { deId: true, aId: true, texte: true, creeLe: true, fichierNom: true, duree: true },
+      select: { deId: true, aId: true, texte: true, creeLe: true, fichierNom: true, duree: true, supprimeLe: true },
     }),
     prisma.message.groupBy({ by: ["deId"], where: { aId: user.id, lu: false }, _count: true }),
   ]);
@@ -121,6 +121,7 @@ export default async function MessagesPage({ searchParams }: { searchParams: Pro
             <Conversation
               key={correspondant.id}
               moiId={user.id}
+              historiqueVoit={aLeRole(user, "CEO", "ADMINISTRATEUR", "ADMINISTRATEUR_SYSTEME")}
               correspondant={{
                 id: correspondant.id,
                 prenom: correspondant.prenom,

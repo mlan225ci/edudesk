@@ -56,37 +56,42 @@ export async function Kpi({
   const positif = evolutionVue != null && (inverse ? evolutionVue < 0 : evolutionVue > 0);
   const negatif = evolutionVue != null && (inverse ? evolutionVue > 0 : evolutionVue < 0);
   const contenu = (
-    <>
+    <div className="relative flex h-full flex-col justify-between gap-2">
       <div className="flex items-start justify-between gap-2">
-        <p className="text-[13px] font-medium text-ink/55">{titre}</p>
+        <p className="text-xs font-semibold tracking-wide text-ink/55 uppercase">{titre}</p>
         {Icone ? (
-          <span className={`grid h-9 w-9 shrink-0 place-items-center rounded-xl ${FONDS[ton]}`}>
-            <Icone size={18} />
+          <span className={`grid h-10 w-10 shrink-0 place-items-center rounded-2xl ring-1 ring-inset ring-ink/[0.06] ${FONDS[ton]}`}>
+            <Icone size={19} />
           </span>
         ) : null}
       </div>
-      <p className="mt-1 text-[22px] leading-tight font-bold tracking-tight" style={{ color: ton === "ink" || ton === "edu" ? undefined : COULEURS[ton] }}>
+      <p className="text-[26px] leading-none font-extrabold tracking-tight tabular-nums" style={{ color: ton === "ink" || ton === "edu" ? undefined : COULEURS[ton] }}>
         {typeof valeurVue === "number" ? <Compteur valeur={valeurVue} format={format} /> : valeurVue}
       </p>
-      <div className="mt-2 flex flex-wrap items-center gap-2 text-xs text-ink/50">
+      <div className="flex flex-wrap items-center gap-2 text-xs text-ink/55">
         {evolutionVue != null ? (
           <span
-            className={`inline-flex items-center gap-0.5 rounded-full px-2 py-0.5 font-semibold ${positif ? "bg-vert/10 text-vert" : negatif ? "bg-cap/10 text-cap" : "bg-ink/5 text-ink/60"}`}
+            className={`inline-flex items-center gap-0.5 rounded-full px-2 py-0.5 font-semibold tabular-nums ${positif ? "bg-vert/12 text-vert" : negatif ? "bg-cap/12 text-cap" : "bg-ink/5 text-ink/60"}`}
           >
             {evolutionVue > 0 ? <ArrowUpRight size={13} /> : evolutionVue < 0 ? <ArrowDownRight size={13} /> : null}
             {Math.abs(evolutionVue)} %
           </span>
         ) : null}
-        {detailVue ? <span>{detailVue}</span> : null}
+        {detailVue ? <span className="truncate">{detailVue}</span> : null}
       </div>
-    </>
+    </div>
   );
+  const bordureHaut = <span className="pointer-events-none absolute inset-x-0 top-0 h-1 rounded-t-2xl opacity-85" style={{ backgroundColor: COULEURS[ton] }} />;
   return href ? (
-    <Link href={href} className="carte carte-lien block">
+    <Link href={href} className="carte carte-lien relative block overflow-hidden pt-5 transition-all duration-200 hover:-translate-y-0.5 hover:shadow-lg hover:shadow-ink/[0.06]">
+      {bordureHaut}
       {contenu}
     </Link>
   ) : (
-    <article className="carte">{contenu}</article>
+    <article className="carte relative overflow-hidden pt-5">
+      {bordureHaut}
+      {contenu}
+    </article>
   );
 }
 
@@ -113,6 +118,14 @@ export async function BarresMensuelles({
   return (
     <div>
       <svg viewBox={`0 0 ${largeur} ${hauteur}`} className="h-auto w-full" role="img">
+        <defs>
+          {series.map((serie, idx) => (
+            <linearGradient key={serie.nom} id={`grad-bar-${idx}-${serie.ton}`} x1="0" y1="0" x2="0" y2="1">
+              <stop offset="0%" stopColor={COULEURS[serie.ton]} stopOpacity={0.98} />
+              <stop offset="100%" stopColor={COULEURS[serie.ton]} stopOpacity={0.62} />
+            </linearGradient>
+          ))}
+        </defs>
         {graduations.map((ratio) => {
           const y = marge.haut + zoneH * (1 - ratio);
           return (
@@ -138,8 +151,8 @@ export async function BarresMensuelles({
                     y={marge.haut + zoneH - h}
                     width={Math.max(barre - 3, 2)}
                     height={Math.max(h, valeur > 0 ? 1 : 0)}
-                    rx={4}
-                    fill={COULEURS[serie.ton]}
+                    rx={5}
+                    fill={`url(#grad-bar-${rang}-${serie.ton})`}
                     className="animate-monte transition-opacity hover:opacity-80"
                     style={{ transformBox: "fill-box", transformOrigin: "bottom", animationDelay: `${index * 35}ms` }}
                   >
@@ -156,6 +169,55 @@ export async function BarresMensuelles({
       </svg>
       <Legende elements={series.map((serie) => ({ nom: serie.nom, ton: serie.ton }))} />
     </div>
+  );
+}
+
+export async function CourbeMensuelle({
+  mois,
+  valeurs,
+}: {
+  mois: { cle: string; label: string }[];
+  valeurs: Map<string, number>;
+}) {
+  const masquer = await sessionMasqueChiffres();
+  if (masquer) return <p className="grid h-48 place-items-center text-2xl tracking-[0.4em] text-ink/30">{ETOILES}</p>;
+  const largeur = 720;
+  const hauteur = 230;
+  const marge = { haut: 28, bas: 28, gauche: 48, droite: 16 };
+  const max = Math.max(1, ...mois.map((item) => valeurs.get(item.cle) ?? 0));
+  const echelle = niceMax(max);
+  const zoneL = largeur - marge.gauche - marge.droite;
+  const zoneH = hauteur - marge.haut - marge.bas;
+  const pas = mois.length > 1 ? zoneL / (mois.length - 1) : zoneL;
+  const points = mois.map((item, index) => {
+    const valeur = valeurs.get(item.cle) ?? 0;
+    const x = marge.gauche + index * pas;
+    const y = marge.haut + zoneH - (valeur / echelle) * zoneH;
+    return { x, y, valeur, label: item.label };
+  });
+  const dernier = points[points.length - 1];
+  return (
+    <svg viewBox={`0 0 ${largeur} ${hauteur}`} className="h-auto w-full" role="img">
+      {[0, 0.5, 1].map((ratio) => {
+        const y = marge.haut + zoneH * (1 - ratio);
+        return (
+          <g key={ratio}>
+            <line x1={marge.gauche} x2={largeur - marge.droite} y1={y} y2={y} stroke="#14284b" strokeOpacity={0.06} />
+            <text x={marge.gauche - 8} y={y + 4} textAnchor="end" fontSize={10} fill="#14284b" fillOpacity={0.45}>{xofCourt(echelle * ratio)}</text>
+          </g>
+        );
+      })}
+      <polyline fill="none" stroke="#1f4f99" strokeWidth={3} strokeLinejoin="round" strokeLinecap="round" points={points.map((point) => `${point.x},${point.y}`).join(" ")} />
+      {points.map((point) => (
+        <g key={point.label}>
+          <circle cx={point.x} cy={point.y} r={4} fill="#1f4f99" />
+          <text x={point.x} y={hauteur - 8} textAnchor="middle" fontSize={10} fill="#14284b" fillOpacity={0.5}>{point.label}</text>
+        </g>
+      ))}
+      {dernier && dernier.valeur > 0 ? (
+        <text x={dernier.x} y={dernier.y - 10} textAnchor="end" fontSize={11} fontWeight={700} fill="#1f4f99">{xofCourt(dernier.valeur)}</text>
+      ) : null}
+    </svg>
   );
 }
 

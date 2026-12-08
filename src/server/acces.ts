@@ -6,8 +6,10 @@ import {
   peutEncaisser,
   peutFacturer,
   peutHistorique,
+  peutEcrireObservation,
   peutInventaire,
   peutProspects,
+  peutVoirRh,
   rolesEffectifs,
   type PorteurRoles,
   voitCompta,
@@ -15,6 +17,7 @@ import {
   voitDirection,
   voitFinance,
   voitPartenaires,
+  voitEcoles,
   voitRapports,
   voitTraductions,
 } from "@/server/permissions";
@@ -37,8 +40,13 @@ export const ACCES = [
   { id: "depenses", groupe: "Finance", label: "Dépenses", icone: "depenses", description: "Dépenses du bureau.", prefixes: ["/depenses"] },
   { id: "comptabilite", groupe: "Finance", label: "Comptabilité", icone: "comptabilite", description: "Journaux et plan comptable.", prefixes: ["/comptabilite"] },
   { id: "messagerie", groupe: "Ressources", label: "Messagerie", icone: "messages", description: "Messages entre collaborateurs.", prefixes: ["/messages", "/api/messages"] },
+  { id: "rh", groupe: "Ressources", label: "Ressources humaines", icone: "rh", description: "Pointage, retards, postes et sanctions.", prefixes: ["/rh"] },
+  { id: "reunions", groupe: "Ressources", label: "Réunions", icone: "reunion", description: "Réunions et activités de l'équipe.", prefixes: ["/reunions"] },
+  { id: "calendrier", groupe: "Ressources", label: "Jours fériés", icone: "calendrier", description: "Calendrier des jours fériés.", prefixes: ["/calendrier"] },
   { id: "conges", groupe: "Ressources", label: "Congés et absences", icone: "conges", description: "Demandes d'absence.", prefixes: ["/conges"] },
   { id: "inventaire", groupe: "Ressources", label: "Inventaire", icone: "inventaire", description: "Stock et matériel.", prefixes: ["/inventaire"] },
+  { id: "depannage", groupe: "Ressources", label: "Dépannage", icone: "depannage", description: "Demandes d'achat et de dépannage du bureau.", prefixes: ["/depannage"] },
+  { id: "social", groupe: "Communication", label: "Social media", icone: "social", description: "Calendrier des publications et calendrier TikTok.", prefixes: ["/social"] },
   { id: "notifications", groupe: "Ressources", label: "Notifications", icone: "sms", description: "Centre des notifications.", prefixes: ["/notifications"] },
 ] as const;
 
@@ -65,17 +73,22 @@ export function accesParDefaut(role: Role): AccesEffectif {
     partenaires: voitPartenaires(role),
     missions: salarie,
     dossiers: true,
-    ecoles: salarie,
+    ecoles: salarie && role !== "COMMUNITY_MANAGER",
     traductions: voitTraductions(role),
     devis: peutDevis(role),
     factures: peutFacturer(role),
     caisse: peutEncaisser(role),
     creances: voitFinance(role),
-    depenses: voitDepenses(role),
+    depenses: voitDepenses(role) || role === "COMMUNITY_MANAGER",
     comptabilite: voitCompta(role),
     messagerie: salarie,
+    rh: peutVoirRh(role) || peutEcrireObservation(role),
+    reunions: salarie,
+    calendrier: true,
     conges: salarie,
     inventaire: peutInventaire(role),
+    depannage: salarie,
+    social: true,
     notifications: true,
   };
 }
@@ -115,6 +128,7 @@ function fusionnerAccesRoles(porteur: PorteurRoles, lignes: { role: Role; cle: s
   for (const acces of ACCES) {
     fusion[acces.id] = bases.some((base) => base[acces.id]);
   }
+  if (!voitEcoles(porteur)) fusion.ecoles = false;
   return fusion;
 }
 
@@ -124,7 +138,9 @@ export const lireAcces = cache(async function lireAcces(user: { id: string; role
     prisma.accesRole.findMany({ where: { role: { in: effectifs } } }),
     prisma.accesCompte.findMany({ where: { userId: user.id } }),
   ]);
-  return appliquer(fusionnerAccesRoles(user, roles), comptes);
+  const droits = appliquer(fusionnerAccesRoles(user, roles), comptes);
+  if (!voitEcoles(user)) droits.ecoles = false;
+  return droits;
 });
 
 export async function lireReglageRole(role: Role) {
@@ -144,6 +160,7 @@ export async function lireReglageCompte(userId: string) {
   ]);
   const duRole = fusionnerAccesRoles(compte, roles);
   const effectif = appliquer({ ...duRole }, exceptions);
+  if (!voitEcoles(compte)) effectif.ecoles = false;
   const personnalises = new Set(exceptions.map((ligne) => ligne.cle).filter(estAccesId));
   return { compte, duRole, effectif, personnalises };
 }

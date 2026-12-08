@@ -30,13 +30,15 @@ import { ACTIONS_AUDIT, COMPTES, STATUTS, labelCategorie, labelSource, labelType
 import { DetailAudit, Montant } from "@/components/montant";
 import { BoutonEnvoi, FormAction } from "@/components/formulaire";
 import { Anneau, BarresHorizontales, BarresMensuelles, Kpi, Panneau } from "@/components/graphiques";
+import { PointageAccueil } from "@/components/pointage-accueil";
+import { BlocRh } from "@/components/tableau-rh";
 import { SuiviClient } from "@/components/suivi-client";
 import { Avatar, Progression } from "@/components/ui";
 import { lancerAlertes } from "@/server/actions";
 import { aLeDroit } from "@/server/acces";
 import { lienSi, lireModules } from "@/server/modules";
 import { suiviClientActif } from "@/server/parametres";
-import { estLectureSeule, peutParametrer, peutProspects, peutValiderConges, voitCompta, voitDirection, voitFinance, type SessionUser } from "@/server/permissions";
+import { estLectureSeule, peutParametrer, peutProspects, peutValiderConges, peutVoirRh, voitCompta, voitDirection, voitFinance, type SessionUser } from "@/server/permissions";
 import { requireUser } from "@/server/session";
 import { COMPTES_TRESORERIE, compterPar, cumulParMois, moisGlissants, situationDossiers, tresorerie } from "@/server/stats";
 import {
@@ -61,8 +63,9 @@ const TONS_STATUT: Record<StatutDossier, "edu" | "desk" | "mission" | "vert" | "
 
 const ACTIONS = ACTIONS_AUDIT;
 
-export default async function TableauDeBordPage() {
+export default async function TableauDeBordPage({ searchParams }: { searchParams: Promise<{ semaine?: string }> }) {
   const user = await requireUser();
+  const { semaine } = await searchParams;
   if (user.role === "PARTENAIRE") redirect("/dossiers");
   const finance = voitFinance(user);
   const direction = voitDirection(user);
@@ -77,9 +80,11 @@ export default async function TableauDeBordPage() {
   );
   const salut = heure >= 18 || heure < 4 ? "Bonsoir" : heure < 12 ? "Bonjour" : "Bon après-midi";
   const dateLongue = new Intl.DateTimeFormat("fr-FR", { dateStyle: "full", timeZone: "Africa/Abidjan" }).format(new Date());
+  const afficherRh = peutVoirRh(user) && modules.rh;
+  const afficherCommissions = pilotage && modules.direction && modules.partenaires;
 
   return (
-    <section className="grid gap-6">
+    <section className="grid gap-9">
       <header className="relative overflow-hidden rounded-3xl bg-gradient-to-br from-ink via-[#1a3563] to-desk px-6 py-7 text-white shadow-xl shadow-ink/10 md:px-8">
         <div className="pointer-events-none absolute -top-16 -right-10 h-56 w-56 rounded-full bg-edu/20 blur-3xl" />
         <div className="pointer-events-none absolute -bottom-20 left-1/3 h-48 w-48 rounded-full bg-deleg/30 blur-3xl" />
@@ -102,41 +107,69 @@ export default async function TableauDeBordPage() {
         </div>
       </header>
 
-      {reglage ? <SuiviClient actif={suiviOuvert} /> : null}
+      <div className={`grid gap-4 ${reglage ? "lg:grid-cols-2" : ""}`}>
+        <PointageAccueil />
+        {reglage ? <SuiviClient actif={suiviOuvert} /> : null}
+      </div>
 
       {finance ? (
+        <Section titre="Finances" lien={{ href: "/comptabilite", label: "Comptabilité" }}>
+          <Suspense fallback={<SqueletteKpis />}>
+            <KpisFinance />
+          </Suspense>
+          <Suspense fallback={<SqueletteBloc hauteur="h-72" colonnes />}>
+            <BlocFinance />
+          </Suspense>
+        </Section>
+      ) : null}
+
+      <Section titre="Activité" lien={{ href: "/dossiers", label: "Tous les dossiers" }}>
         <Suspense fallback={<SqueletteKpis />}>
-          <KpisFinance />
+          <KpisActivite user={user} />
         </Suspense>
+        <Suspense fallback={<SqueletteBloc hauteur="h-56" colonnes />}>
+          <BlocRepartition user={user} />
+        </Suspense>
+        <Suspense fallback={<SqueletteBloc hauteur="h-56" colonnes />}>
+          <BlocSuivi user={user} direction={direction && pilotage && modules.direction} />
+        </Suspense>
+      </Section>
+
+      {afficherRh ? (
+        <Section titre="Ressources humaines" lien={{ href: "/rh", label: "Espace RH" }}>
+          <Suspense fallback={<SqueletteBloc hauteur="h-96" />}>
+            <BlocRh semaine={semaine} />
+          </Suspense>
+        </Section>
       ) : null}
 
-      <Suspense fallback={<SqueletteKpis />}>
-        <KpisActivite user={user} />
-      </Suspense>
-
-      {finance ? (
-        <Suspense fallback={<SqueletteBloc hauteur="h-72" colonnes />}>
-          <BlocFinance />
+      <Section titre="Vie du bureau">
+        <Suspense fallback={<SqueletteBloc hauteur="h-48" colonnes />}>
+          <BlocVieInterne finance={finance} />
         </Suspense>
-      ) : null}
+        {afficherCommissions ? (
+          <Suspense fallback={<SqueletteBloc hauteur="h-40" />}>
+            <BlocCommissions />
+          </Suspense>
+        ) : null}
+      </Section>
+    </section>
+  );
+}
 
-      <Suspense fallback={<SqueletteBloc hauteur="h-56" colonnes />}>
-        <BlocRepartition user={user} />
-      </Suspense>
-
-      <Suspense fallback={<SqueletteBloc hauteur="h-56" colonnes />}>
-        <BlocSuivi user={user} direction={direction && pilotage && modules.direction} />
-      </Suspense>
-
-      <Suspense fallback={<SqueletteBloc hauteur="h-48" colonnes />}>
-        <BlocVieInterne finance={finance} />
-      </Suspense>
-
-      {pilotage && modules.direction && modules.partenaires ? (
-        <Suspense fallback={<SqueletteBloc hauteur="h-40" />}>
-          <BlocCommissions />
-        </Suspense>
-      ) : null}
+/** Section de page : un titre clair, un filet discret, puis son contenu en grille. */
+function Section({ titre, lien, children }: { titre: string; lien?: { href: string; label: string }; children: React.ReactNode }) {
+  return (
+    <section className="grid gap-5">
+      <div className="flex items-end justify-between gap-3 border-b border-ink/[0.07] pb-2.5">
+        <h2 className="text-lg font-bold tracking-tight">{titre}</h2>
+        {lien ? (
+          <Link href={lien.href} className="text-xs font-semibold text-desk hover:underline">
+            {lien.label} →
+          </Link>
+        ) : null}
+      </div>
+      {children}
     </section>
   );
 }
@@ -252,8 +285,8 @@ async function BlocFinance() {
   const taux = convenu ? Math.round((paye / convenu) * 100) : 0;
 
   return (
-    <div className="grid gap-4 lg:grid-cols-3 entree-cascade">
-      <Panneau titre="Encaissements et dépenses · 12 mois" icone={TrendingUp} className="lg:col-span-2" action={modules.rapports ? { href: "/rapports", label: "Rapports" } : null}>
+    <div className="grid gap-5 xl:grid-cols-3">
+      <Panneau titre="Encaissements et dépenses · 12 mois" icone={TrendingUp} className="xl:col-span-2" action={modules.rapports ? { href: "/rapports", label: "Rapports" } : null}>
         <BarresMensuelles
           mois={mois}
           series={[
@@ -262,7 +295,7 @@ async function BlocFinance() {
           ]}
         />
       </Panneau>
-      <div className="grid gap-4">
+      <div className="grid auto-rows-fr gap-5">
         <Panneau titre="Trésorerie" icone={Landmark} action={modules.comptabilite ? { href: "/comptabilite", label: "Détail" } : null}>
           <BarresHorizontales format="xof" donnees={COMPTES_TRESORERIE.map((compte) => ({ label: COMPTES[compte], valeur: tresor.soldes[compte] ?? 0 }))} />
         </Panneau>
@@ -288,7 +321,7 @@ async function BlocRepartition({ user }: { user: SessionUser }) {
   const actifs = dossiers.filter((d) => d.statut !== "REORIENTE");
   const mois = moisGlissants(12);
   return (
-    <div className="grid gap-4 lg:grid-cols-3 entree-cascade">
+    <div className="grid gap-5 xl:grid-cols-3">
       <Panneau titre="Dossiers par statut" icone={PieChart} action={{ href: "/dossiers", label: "Tous" }}>
         <Anneau
           centre={String(dossiers.length)}
@@ -309,7 +342,7 @@ async function BlocRepartition({ user }: { user: SessionUser }) {
           <BarresHorizontales ton="edu" donnees={compterPar(prospects, (p) => labelSource(p.source)).map(([label, valeur]) => ({ label, valeur }))} vide="Aucun prospect." />
         </Panneau>
       ) : (
-        <Panneau titre="Ouvertures · 12 mois" icone={FolderPlus}>
+        <Panneau titre="Ouvertures · 6 derniers mois" icone={FolderPlus}>
           <BarresMensuelles mois={mois.slice(-6)} series={[{ nom: "Dossiers ouverts", ton: "ink", valeurs: cumulParMois(dossiers, (d) => d.ouvertLe, () => 1) }]} />
         </Panneau>
       )}
@@ -336,7 +369,7 @@ async function BlocSuivi({ user, direction }: { user: SessionUser; direction: bo
     .slice(0, 7);
 
   return (
-    <div className="grid gap-4 lg:grid-cols-3 entree-cascade">
+    <div className="grid gap-5 xl:grid-cols-3">
       <Panneau titre="Mon activité" icone={ListChecks} action={{ href: "/missions", label: "Mes missions" }}>
         <dl className="grid grid-cols-3 gap-2 text-center">
           <div className="rounded-2xl bg-mission/10 p-3">
@@ -393,7 +426,7 @@ async function BlocSuivi({ user, direction }: { user: SessionUser; direction: bo
         </Panneau>
       ) : null}
 
-      <Panneau titre="Étapes en retard" icone={AlarmClock} action={{ href: "/dossiers?retard=1", label: "Tout voir" }} className={direction ? "" : "lg:col-span-2"}>
+      <Panneau titre="Étapes en retard" icone={AlarmClock} action={{ href: "/dossiers?retard=1", label: "Tout voir" }} className={direction ? "" : "xl:col-span-2"}>
         <ul className="grid gap-1">
           {retards.slice(0, 5).map((etape) => (
             <li key={etape.id}>
@@ -409,7 +442,6 @@ async function BlocSuivi({ user, direction }: { user: SessionUser; direction: bo
           {retards.length === 0 ? <li className="py-6 text-center text-sm text-vert">Aucun retard. Bravo à l'équipe !</li> : null}
         </ul>
       </Panneau>
-
     </div>
   );
 }
@@ -429,7 +461,7 @@ async function BlocCommissions() {
     <Panneau titre="Commissions partenaires" icone={Handshake} action={{ href: "/partenaires", label: "Gérer" }}>
       <p className="mb-3 text-sm text-ink/55">Commission de la procédure multipliée par les dossiers apportés. Le versement se fait depuis la page Partenaires.</p>
       {commissions.length === 0 ? <p className="py-3 text-center text-sm text-ink/45">Aucun partenaire.</p> : null}
-      <div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-3">
+      <div className="grid gap-2 sm:grid-cols-2 xl:grid-cols-3">
         {commissions.map(({ partenaire, nombre, montant }) => (
           <div key={partenaire.id} className="flex items-center justify-between rounded-xl bg-paper px-4 py-3 text-sm">
             <div>
@@ -494,9 +526,9 @@ async function BlocVieInterne({ finance }: { finance: boolean }) {
 
   if (!finance) {
     return (
-      <div className="grid gap-4 lg:grid-cols-3 entree-cascade">
+      <div className="grid gap-5 xl:grid-cols-3">
         {panneauAbsents}
-        <Panneau titre="Activité récente" icone={Activity} className="lg:col-span-2">
+        <Panneau titre="Activité récente" icone={Activity} className="xl:col-span-2">
           <Journal audits={audits} colonnes />
         </Panneau>
       </div>
@@ -504,7 +536,7 @@ async function BlocVieInterne({ finance }: { finance: boolean }) {
   }
 
   return (
-    <div className="grid gap-4 lg:grid-cols-3 entree-cascade">
+    <div className="grid gap-5 xl:grid-cols-3">
       <Panneau titre="Plus gros restes à payer" icone={Receipt} action={modules.creances ? { href: "/creances", label: "Créances" } : null}>
         <ListeDebiteurs debiteurs={debiteurs} />
       </Panneau>
@@ -512,7 +544,7 @@ async function BlocVieInterne({ finance }: { finance: boolean }) {
         <BarresHorizontales ton="edu" format="xof" donnees={[...parCategorie.entries()].sort((a, b) => b[1] - a[1]).map(([label, valeur]) => ({ label, valeur }))} vide="Aucune dépense ce mois." />
       </Panneau>
       {panneauAbsents}
-      <Panneau titre="Activité récente" icone={Activity} className="lg:col-span-3">
+      <Panneau titre="Activité récente" icone={Activity} className="xl:col-span-3">
         <Journal audits={audits} colonnes />
       </Panneau>
     </div>
@@ -563,8 +595,8 @@ function SqueletteKpis() {
 
 function SqueletteBloc({ hauteur, colonnes = false }: { hauteur: string; colonnes?: boolean }) {
   return (
-    <div className={`grid gap-4 ${colonnes ? "lg:grid-cols-3" : ""}`}>
-      <div className={`carte ${colonnes ? "lg:col-span-2" : ""}`}>
+    <div className={`grid gap-5 ${colonnes ? "xl:grid-cols-3" : ""}`}>
+      <div className={`carte ${colonnes ? "xl:col-span-2" : ""}`}>
         <div className={`squelette ${hauteur} w-full`} />
       </div>
       {colonnes ? (

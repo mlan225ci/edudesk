@@ -3,6 +3,7 @@ import { sessionMasqueChiffres } from "@/server/voile";
 import { Award, Check, CircleDot, FileCheck2, FileClock, FileDown, GraduationCap, Hourglass, LogOut, MessageCircle, PenLine, ShieldCheck, Wallet } from "lucide-react";
 import { prisma } from "@/lib/db";
 import { etatFacture } from "@/lib/facturation";
+import { messageDocumentsEnRetard } from "@/lib/alertes-dossier";
 import { formatJour, xof } from "@/lib/format";
 import { STATUTS, TON_STATUT, labelTypePaiement, numerosEtapes, typePourAcompte } from "@/lib/labels";
 import { normaliserCodeSuivi } from "@/lib/suivi";
@@ -173,6 +174,7 @@ export default async function SuiviPage() {
   const typeRequis = courante ? typePourAcompte(courante.acompte) : null;
   const paiementAttendu = typeRequis && !dossier.paiements.some((paiement) => paiement.type === typeRequis) ? labelTypePaiement(typeRequis) : null;
   const pieces = dossier.etapes.filter((etape) => etape.statut !== "A_VENIR").flatMap((etape) => etape.pieces);
+  const alerteDocuments = messageDocumentsEnRetard(dossier.etapes, pieces);
   const aFournir = pieces.filter((piece) => piece.obligatoire && !piece.recue && !piece.deposeLe);
   const enVerification = pieces.filter((piece) => !piece.recue && piece.deposeLe);
   const facultatives = pieces.filter((piece) => !piece.obligatoire && !piece.recue && !piece.deposeLe);
@@ -280,6 +282,10 @@ export default async function SuiviPage() {
             })}
           </ol>
         </section>
+
+        {alerteDocuments ? (
+          <p className="rounded-xl border border-cap/30 bg-cap/10 px-4 py-3 text-sm font-medium text-cap">{alerteDocuments} Déposez les pièces demandées ci-dessous.</p>
+        ) : null}
 
         {dossier.candidatures.length > 0 ? (
           <section className="carte animate-entree">

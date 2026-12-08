@@ -8,19 +8,32 @@ import { redirect } from "next/navigation";
 import bcrypt from "bcryptjs";
 import type { AcompteExige, CategorieDepense, EtapePipeline, EtatMateriel, ModePaiement, Role, SourceProspect, TypeConge, TypePaiement } from "@prisma/client";
 import { prisma } from "@/lib/db";
-import { normaliserTelephone, telephoneValide } from "@/lib/format";
+import { debutJourAbidjan, normaliserTelephone, telephoneValide } from "@/lib/format";
 import { CATEGORIES_DEPENSE, CATEGORIES_DOCUMENT, ETATS_MATERIEL, MODES, ROLES, TYPES_CONGE, categorieDocument, estLettreDefinitive, typePourAcompte } from "@/lib/labels";
 import {
   peutAnnulerDepense,
+  peutCorrigerMontant,
+  peutDevisProspect,
+  peutAcompteProspect,
   peutArchiverClient,
+  peutSupprimerDossier,
+  peutSupprimerClient,
+  peutRestaurer,
+  peutRouvrir,
+  peutSupprimerProspect,
   peutAttribuerClient,
   peutCreerClient,
   peutEncaisser,
   peutGererEquipe,
   peutInventaire,
+  peutRetirerMateriel,
   chargeEtape,
+  intervientSurEtape,
+  peutAgirPartieProcedure,
   peutCloturer,
+  peutManipulerTache,
   peutPiece,
+  rolesDeLEtape,
   peutModifierMontant,
   peutParametrer,
   peutReaffecter,
@@ -32,16 +45,20 @@ import {
   voitDepenses,
   voitDirection,
   voitPartenaires,
+  voitToutLeDossier,
   type SessionUser, estLectureSeule } from "@/server/permissions";
 import { aLeDroit } from "@/server/acces";
 import { demarrerVerification, exigeDoubleAuth, renvoyerCodeConnexion, verifierCodeConnexion } from "@/server/deux-facteurs";
+import { chargerEtapePourAcces } from "@/server/etape-acces";
 import { emailValide } from "@/server/mail";
-import { regleActive, suppressionAutorisee } from "@/server/regles";
+import { regleActive } from "@/server/regles";
+import { avecNumeroClient } from "@/server/numeros";
 import { fermerAttenteCode, fermerSession, lireAttenteCode, ouvrirSession, requireUser } from "@/server/session";
 import {
   cloturerEtape,
   creerDossier,
   enregistrerDepense,
+  reglerDepense,
   enregistrerPaiement,
   envoyerCodeSuivi,
   envoyerPiecesManquantes,
@@ -57,9 +74,20 @@ function rafraichir() {
   revalidatePath("/", "layout");
 }
 
+function paiementAvantTache(libelle: string) {
+  return estLettreDefinitive(libelle) || /d[ée]poser le passeport|lettre de d[ée]p[oô]t/i.test(libelle);
+}
+
+function messagePaiementBloquant(libelle: string) {
+  if (/passeport|d[ée]p[oô]t/i.test(libelle)) {
+    return "Encaissez d'abord : le dépôt du passeport reste bloqué tant que le paiement n'est pas enregistré.";
+  }
+  return "Encaissez d'abord l'acompte : la lettre d'admission définitive en dépend.";
+}
+
 async function bloqueParAcompte(libelle: string, etape: { dossierId: string; acompte: AcompteExige }) {
   const type = typePourAcompte(etape.acompte);
-  if (!type || !estLettreDefinitive(libelle)) return false;
+  if (!type || !paiementAvantTache(libelle)) return false;
   const paiement = await prisma.paiement.findFirst({ where: { dossierId: etape.dossierId, type }, select: { id: true } });
   return !paiement;
 }
@@ -152,6 +180,7 @@ export async function creerProspect(_etat: EtatAction, formData: FormData): Prom
   const partenaireId = String(formData.get("partenaireId") ?? "") || null;
   const notes = String(formData.get("notes") ?? "").trim();
   const relance = String(formData.get("relanceLe") ?? "");
+  const procedureId = String(formData.get("procedureId") ?? "");
 
   if (!prenom || !nom) return { error: "Le nom et le prénom sont obligatoires." };
   if (!telephoneValide(telephone)) return { error: "Le téléphone doit être au format international, par exemple +2250700000000." };
@@ -171,6 +200,9 @@ export async function creerProspect(_etat: EtatAction, formData: FormData): Prom
   if (source === "PARTENAIRE" && !partenaireId) {
     return { error: "Indiquez le partenaire qui a apporté ce contact." };
   }
+  if (procedureId && !(await prisma.procedure.findFirst({ where: { id: procedureId, actif: true }, select: { id: true } }))) {
+    return { error: "Choisissez une procédure ouverte." };
+  }
 
   await prisma.prospect.create({
     data: {
@@ -181,6 +213,7 @@ export async function creerProspect(_etat: EtatAction, formData: FormData): Prom
       source,
       partenaireId: partenaireId || null,
       notes: notes || null,
+      procedureId: procedureId || null,
       relanceLe: relance ? new Date(`${relance}T12:00:00.000Z`) : null,
       activiteLe: new Date(),
       creeParId: user.id,
@@ -255,10 +288,19 @@ export async function recevoirProspectPublic(_etat: EtatAction, formData: FormDa
 export async function signerContrat(formData: FormData) {
   const user = await requireUser();
   if (estLectureSeule(user)) return { error: "Ce profil consulte seulement. Les modifications et les suppressions sont fermées." };
-  if (!peutSigner(user)) return;
   const dossierId = String(formData.get("dossierId") ?? "");
-  const dossier = await prisma.dossier.findUnique({ where: { id: dossierId }, select: { id: true, reference: true, contratSigneLe: true } });
+  const dossier = await prisma.dossier.findUnique({
+    where: { id: dossierId },
+    select: {
+      id: true,
+      reference: true,
+      contratSigneLe: true,
+      etapes: { select: { jalon: true, roles: true, responsableId: true, deleguesIds: true } },
+    },
+  });
   if (!dossier || dossier.contratSigneLe) return;
+  const autorise = peutSigner(user) || peutAgirPartieProcedure(user, dossier.etapes, (etape) => etape.jalon === "CONTRAT");
+  if (!autorise) return { error: "Seuls les rôles de l'étape contrat (ou la direction) peuvent signer." };
   await prisma.dossier.update({ where: { id: dossier.id }, data: { contratSigneLe: new Date(), contratSigneParId: user.id } });
   await prisma.audit.create({
     data: { userId: user.id, action: "SIGNATURE", entite: "Dossier", entiteId: dossier.id, detail: dossier.reference },
@@ -303,8 +345,9 @@ export async function creerClient(_etat: EtatAction, formData: FormData): Promis
   }
   const procedure = procedureId ? await prisma.procedure.findUnique({ where: { id: procedureId }, select: { destination: true } }) : null;
 
-  const client = await prisma.client.create({
+  const client = await avecNumeroClient((numero) => prisma.client.create({
     data: {
+      numero,
       prenom,
       nom,
       telephone,
@@ -316,7 +359,7 @@ export async function creerClient(_etat: EtatAction, formData: FormData): Promis
       garantTelephone: normaliserTelephone(String(formData.get("garantTelephone") ?? "")) || null,
       ...champsAcces(formData),
     },
-  });
+  }));
   await enregistrerAnnexesClient(client.id, formData);
   await prisma.audit.create({ data: { userId: user.id, action: "CLIENT", entite: "Client", entiteId: client.id, detail: telephone } });
   if (!procedureId) redirect(`/clients/${client.id}`);
@@ -339,20 +382,34 @@ export async function modifierClient(_etat: EtatAction, formData: FormData): Pro
   if ((await regleActive("emailClient")) && !emailValide(email)) return { error: "L'e-mail du client est obligatoire : le suivi de procédure part par e-mail." };
   const doublon = await prisma.client.findFirst({ where: { telephone, NOT: { id } } });
   if (doublon) return { error: "Ce téléphone appartient déjà à un autre client." };
-  await prisma.client.update({
-    where: { id },
-    data: {
-      prenom,
-      nom,
-      telephone,
-      email: email || null,
-      paysVise: String(formData.get("paysVise") ?? "").trim() || null,
-      partenaireId: String(formData.get("partenaireId") ?? "") || null,
-      garantNom: String(formData.get("garantNom") ?? "").trim() || null,
-      garantTelephone: normaliserTelephone(String(formData.get("garantTelephone") ?? "")) || null,
-      ...champsAcces(formData),
-    },
-  });
+  const avant = await prisma.client.findUnique({ where: { id }, select: { prenom: true, nom: true } });
+  if (!avant) return { error: "Client introuvable." };
+  const identite = `${prenom} ${nom}`.trim();
+  await prisma.$transaction([
+    prisma.client.update({
+      where: { id },
+      data: {
+        prenom,
+        nom,
+        telephone,
+        email: email || null,
+        paysVise: String(formData.get("paysVise") ?? "").trim() || null,
+        partenaireId: String(formData.get("partenaireId") ?? "") || null,
+        garantNom: String(formData.get("garantNom") ?? "").trim() || null,
+        garantTelephone: normaliserTelephone(String(formData.get("garantTelephone") ?? "")) || null,
+        ...champsAcces(formData),
+      },
+    }),
+    ...(avant.prenom !== prenom || avant.nom !== nom
+      ? [
+          prisma.facture.updateMany({ where: { dossier: { clientId: id } }, data: { clientNom: identite } }),
+          prisma.devis.updateMany({ where: { dossier: { clientId: id } }, data: { clientNom: identite } }),
+          prisma.audit.create({
+            data: { userId: user.id, action: "CLIENT_MODIFIE", entite: "Client", entiteId: id, detail: `${avant.prenom} ${avant.nom} → ${identite}` },
+          }),
+        ]
+      : []),
+  ]);
   await enregistrerAnnexesClient(id, formData);
   rafraichir();
   return null;
@@ -436,57 +493,71 @@ async function enregistrerAnnexesClient(clientId: string, formData: FormData) {
 
 export async function supprimerClient(formData: FormData) {
   const user = await requireUser();
-  if (estLectureSeule(user)) throw new Error("Ce profil consulte seulement. Les modifications et les suppressions sont fermées.");
-  const suppressionTotale = await suppressionAutorisee(user);
-  const suppressionLegere = aLeRole(user, "RESPONSABLE_COMMERCIALE", "COMMERCIAL", "ASSISTANTE_ADMINISTRATIVE");
-  if (!suppressionTotale && !suppressionLegere) throw new Error("La suppression d'un client et de ses dossiers est réservée à l'administrateur. L'école et la direction ne peuvent pas supprimer.");
+  if (estLectureSeule(user)) return { error: "Ce profil consulte seulement. Les modifications et les suppressions sont fermées." };
+  if (!peutSupprimerClient(user)) return { error: "La suppression d'un client est réservée à la direction, à l'administrateur et à la responsable commerciale." };
   const id = String(formData.get("clientId") ?? "");
-  const client = await prisma.client.findUnique({
-    where: { id },
-    select: { id: true, prenom: true, nom: true, dossiers: { select: { id: true } }, groupe: { select: { id: true } } },
-  });
-  if (!client) return;
-  if (!suppressionTotale) {
-    const paiements = await prisma.paiement.count({ where: { clientId: id } });
-    if (client.dossiers.length > 0 || paiements > 0) {
-      throw new Error("Cette fiche a un dossier ou un paiement. Archivez-la : l'historique doit rester.");
-    }
-  }
-  const dossierIds = client.dossiers.map((dossier) => dossier.id);
-  await prisma.$transaction(async (tx) => {
-    const paiements = await tx.paiement.findMany({
-      where: { OR: [{ clientId: id }, ...(dossierIds.length ? [{ dossierId: { in: dossierIds } }] : [])] },
-      select: { id: true },
-    });
-    const paiementIds = paiements.map((paiement) => paiement.id);
-    const factures = dossierIds.length
-      ? await tx.facture.findMany({ where: { dossierId: { in: dossierIds } }, select: { id: true } })
-      : [];
-    const factureIds = factures.map((facture) => facture.id);
-    if (paiementIds.length) await tx.paiement.updateMany({ where: { id: { in: paiementIds } }, data: { factureRegleeId: null } });
-    if (factureIds.length) await tx.facture.updateMany({ where: { id: { in: factureIds } }, data: { paiementId: null } });
-    if (paiementIds.length || factureIds.length) {
-      await tx.ecriture.deleteMany({
-        where: { OR: [...(paiementIds.length ? [{ paiementId: { in: paiementIds } }] : []), ...(factureIds.length ? [{ factureId: { in: factureIds } }] : [])] },
-      });
-    }
-    if (factureIds.length) await tx.facture.deleteMany({ where: { id: { in: factureIds } } });
-    if (paiementIds.length) await tx.paiement.deleteMany({ where: { id: { in: paiementIds } } });
-    if (dossierIds.length) await tx.dossier.deleteMany({ where: { id: { in: dossierIds } } });
-    if (client.groupe) await tx.groupe.delete({ where: { id: client.groupe.id } });
-    await tx.prospect.updateMany({ where: { clientId: id }, data: { clientId: null } });
-    await tx.audit.create({
-      data: { userId: user.id, action: "CLIENT_SUPPRIME", entite: "Client", entiteId: id, detail: `${client.prenom} ${client.nom}` },
-    });
-    await tx.client.delete({ where: { id } });
+  const client = await prisma.client.findUnique({ where: { id }, select: { id: true, prenom: true, nom: true, archiveLe: true } });
+  if (!client) return { error: "Client introuvable." };
+  if (client.archiveLe) return { error: "Ce client est déjà archivé." };
+  await prisma.client.update({ where: { id }, data: { archiveLe: new Date(), archiveParId: user.id } });
+  await prisma.audit.create({
+    data: { userId: user.id, action: "CLIENT_ARCHIVE", entite: "Client", entiteId: id, detail: `${client.prenom} ${client.nom} (archivé, dossiers et paiements conservés)` },
   });
   rafraichir();
+  redirect("/clients?archives=1");
+}
+
+export async function supprimerDossier(formData: FormData) {
+  const user = await requireUser();
+  if (estLectureSeule(user)) return { error: "Ce profil consulte seulement. Les modifications et les suppressions sont fermées." };
+  if (!peutSupprimerDossier(user)) return { error: "Seuls la direction, l'administrateur et la responsable commerciale peuvent archiver un dossier." };
+  const id = String(formData.get("dossierId") ?? "");
+  const dossier = await prisma.dossier.findUnique({ where: { id }, select: { id: true, reference: true, archiveLe: true, client: { select: { prenom: true, nom: true } } } });
+  if (!dossier) return { error: "Dossier introuvable." };
+  if (dossier.archiveLe) return { error: "Ce dossier est déjà archivé." };
+  await prisma.dossier.update({ where: { id }, data: { archiveLe: new Date(), archiveParId: user.id } });
+  await prisma.audit.create({
+    data: { userId: user.id, action: "CLIENT_ARCHIVE", entite: "Dossier", entiteId: id, detail: `${dossier.reference} ${dossier.client.prenom} ${dossier.client.nom} (archivé, paiements conservés)` },
+  });
+  rafraichir();
+  redirect("/dossiers");
+}
+
+export async function restaurerDossier(formData: FormData) {
+  const user = await requireUser();
+  if (!peutRestaurer(user)) return { error: "Seul le directeur ou l'administrateur système restaure un dossier." };
+  const id = String(formData.get("dossierId") ?? "");
+  const dossier = await prisma.dossier.findUnique({ where: { id }, select: { id: true, reference: true, archiveLe: true } });
+  if (!dossier?.archiveLe) return { error: "Ce dossier n'est pas archivé." };
+  await prisma.dossier.update({ where: { id }, data: { archiveLe: null, archiveParId: null } });
+  await prisma.audit.create({
+    data: { userId: user.id, action: "CLIENT_RESTAURE", entite: "Dossier", entiteId: id, detail: dossier.reference },
+  });
+  rafraichir();
+  redirect(`/dossiers/${id}`);
+}
+
+export async function supprimerProspect(formData: FormData) {
+  const user = await requireUser();
+  if (estLectureSeule(user)) throw new Error("Ce profil consulte seulement. Les modifications et les suppressions sont fermées.");
+  if (!peutSupprimerProspect(user)) throw new Error("Vous ne pouvez pas supprimer ce prospect.");
+  const id = String(formData.get("prospectId") ?? "");
+  const prospect = await prisma.prospect.findUnique({ where: { id } });
+  if (!prospect || prospect.converti) return;
+  const commercialSeul = aLeRole(user, "COMMERCIAL") && !aLeRole(user, "CEO", "ADMINISTRATEUR", "RESPONSABLE_COMMERCIALE");
+  if (commercialSeul && prospect.creeParId !== user.id) throw new Error("Vous ne supprimez que vos propres prospects.");
+  await prisma.prospect.delete({ where: { id } });
+  await prisma.audit.create({
+    data: { userId: user.id, action: "CLIENT_SUPPRIME", entite: "Prospect", entiteId: id, detail: `${prospect.prenom} ${prospect.nom}` },
+  });
+  rafraichir();
+  redirect("/prospects");
 }
 
 export async function restaurerClient(formData: FormData) {
   const user = await requireUser();
-  if (estLectureSeule(user)) throw new Error("Ce profil consulte seulement. Les modifications et les suppressions sont fermées.");
-  if (!peutArchiverClient(user)) return;
+  if (!peutRestaurer(user) && !peutArchiverClient(user)) return { error: "Vous ne pouvez pas restaurer cette fiche." };
+  if (estLectureSeule(user) && !peutRestaurer(user)) return { error: "Ce profil consulte seulement." };
   const id = String(formData.get("clientId") ?? "");
   const client = await prisma.client.findUnique({ where: { id }, select: { id: true, prenom: true, nom: true, archiveLe: true } });
   if (!client?.archiveLe) return;
@@ -523,6 +594,39 @@ export async function modifierProspect(_etat: EtatAction, formData: FormData): P
       notes: String(formData.get("notes") ?? "").trim() || null,
       relanceLe: relance ? new Date(`${relance}T12:00:00.000Z`) : null,
     },
+  });
+  rafraichir();
+  return null;
+}
+
+export async function etablirDevisProspect(_etat: EtatAction, formData: FormData): Promise<EtatAction> {
+  const user = await requireUser();
+  if (!peutDevisProspect(user)) return { error: "La responsable commerciale, l'administrateur ou le directeur établit le devis." };
+  const montant = entier(formData.get("devisMontant"));
+  if (montant == null || montant <= 0) return { error: "Indiquez le montant du devis." };
+  const prospect = await prisma.prospect.findUnique({ where: { id: String(formData.get("prospectId") ?? "") }, select: { id: true, converti: true } });
+  if (!prospect || prospect.converti) return { error: "Ce prospect n'est plus modifiable." };
+  await prisma.prospect.update({
+    where: { id: prospect.id },
+    data: { devisMontant: montant, devisLe: new Date(), devisParId: user.id },
+  });
+  rafraichir();
+  return null;
+}
+
+export async function encaisserAcompteProspect(_etat: EtatAction, formData: FormData): Promise<EtatAction> {
+  const user = await requireUser();
+  if (!peutAcompteProspect(user)) return { error: "La comptable, l'administrateur ou le directeur enregistre l'acompte." };
+  const montant = entier(formData.get("acompteMontant"));
+  const mode = String(formData.get("mode") ?? "") as ModePaiement;
+  if (montant == null || montant <= 0) return { error: "Indiquez le montant encaissé." };
+  if (!MODES.some((item) => item.value === mode)) return { error: "Choisissez le moyen de paiement." };
+  const prospect = await prisma.prospect.findUnique({ where: { id: String(formData.get("prospectId") ?? "") }, select: { id: true, converti: true, devisLe: true } });
+  if (!prospect || prospect.converti) return { error: "Ce prospect n'est plus modifiable." };
+  if (!prospect.devisLe) return { error: "Le devis doit être établi avant l'acompte." };
+  await prisma.prospect.update({
+    where: { id: prospect.id },
+    data: { acompteMontant: montant, acompteMode: mode, acompteLe: new Date(), acompteParId: user.id },
   });
   rafraichir();
   return null;
@@ -569,17 +673,19 @@ export async function convertirProspect(_etat: EtatAction, formData: FormData): 
   const prospect = await prisma.prospect.findUnique({ where: { id: prospectId } });
   if (!prospect || prospect.converti) return { error: "Ce prospect est déjà converti." };
   if (!procedureId) return { error: "Choisissez une procédure." };
+  if (!prospect.devisLe) return { error: "La responsable commerciale doit d'abord établir le devis." };
   const commercialSeul = aLeRole(user, "COMMERCIAL") && !aLeRole(user, "CEO", "ADMINISTRATEUR", "RESPONSABLE_COMMERCIALE");
-  if (commercialSeul && formData.get("conditions") !== "oui") {
-    return { error: "Avant de convertir : tous les documents demandés, 80 000 F encaissés, et la lettre d'engagement signée." };
+  if ((commercialSeul || !prospect.acompteLe) && formData.get("conditions") !== "oui") {
+    return { error: "Cochez la case confirmant que les 80 000 F sont encaissés (et les pièces / lettre d'engagement reçues) avant de convertir." };
   }
 
   const procedure = await prisma.procedure.findUnique({ where: { id: procedureId }, select: { destination: true } });
   let client = await prisma.client.findFirst({ where: { telephone: prospect.telephone } });
   if (client?.archiveLe) return { error: "Ce téléphone correspond à un client archivé. Restaurez sa fiche avant de le convertir." };
   if (!client) {
-    client = await prisma.client.create({
+    client = await avecNumeroClient((numero) => prisma.client.create({
       data: {
+        numero,
         prenom: prospect.prenom,
         nom: prospect.nom,
         telephone: prospect.telephone,
@@ -588,7 +694,7 @@ export async function convertirProspect(_etat: EtatAction, formData: FormData): 
         paysVise: procedure?.destination ?? null,
         responsableId: aLeRole(user, "COMMERCIAL") ? user.id : null,
       },
-    });
+    }));
   } else if (!client.paysVise && procedure) {
     client = await prisma.client.update({ where: { id: client.id }, data: { paysVise: procedure.destination } });
   }
@@ -602,8 +708,31 @@ export async function convertirProspect(_etat: EtatAction, formData: FormData): 
     });
   }
 
-  const cree = await creerDossier({ clientId: client.id, procedureId, actor: user });
+  const recent = await prisma.dossier.findFirst({
+    where: {
+      clientId: client.id,
+      procedureId,
+      archiveLe: null,
+      ouvertLe: { gte: new Date(Date.now() - 20 * 60 * 1000) },
+      paiements: { none: { type: "ACOMPTE_DOSSIER" } },
+    },
+    orderBy: { ouvertLe: "desc" },
+    select: { id: true },
+  });
+  const cree = recent ? { ok: true as const, dossierId: recent.id } : await creerDossier({ clientId: client.id, procedureId, actor: user });
   if (!cree.ok) return { error: cree.error, manques: cree.manques };
+  const dejaEncaisse = await prisma.paiement.findFirst({ where: { dossierId: cree.dossierId, type: "ACOMPTE_DOSSIER" }, select: { id: true } });
+  if (!dejaEncaisse && prospect.acompteMontant && prospect.acompteMode && prospect.acompteLe) {
+    const reglement = await enregistrerPaiement({
+      dossierId: cree.dossierId!,
+      type: "ACOMPTE_DOSSIER",
+      montant: prospect.acompteMontant,
+      mode: prospect.acompteMode,
+      dateEncaissement: prospect.acompteLe,
+      actor: { ...user, id: prospect.acompteParId || user.id },
+    });
+    if (!reglement.ok) return { error: `Le dossier est ouvert, mais l'acompte n'est pas en caisse. ${reglement.error}` };
+  }
 
   await prisma.prospect.update({
     where: { id: prospect.id },
@@ -628,11 +757,18 @@ export async function basculerTache(formData: FormData) {
   if (refus) return;
   const tache = await prisma.tacheDossier.findUnique({
     where: { id: String(formData.get("tacheId") ?? "") },
-    include: { etape: { include: { dossier: { select: { procedure: { select: { code: true } } } } } } },
+    include: {
+      etape: {
+        include: {
+          dossier: { select: { procedure: { select: { code: true } } } },
+        },
+      },
+    },
   });
   if (!tache || tache.etape.statut !== "EN_COURS") return;
+  const etapeAcces = await chargerEtapePourAcces(tache.etape.id);
+  if (!etapeAcces || !peutManipulerTache(user, etapeAcces)) return { error: "Seules les personnes désignées sur cette étape peuvent cocher cette tâche." };
   const direction = aLeRole(user, "CEO", "ADMINISTRATEUR");
-  if (!direction && !chargeEtape(user, tache.etape.roles) && tache.etape.responsableId !== user.id) return;
   const [limiterEcole, limiterAssistante, limiterCommercial, prevenir] = await Promise.all([
     regleActive("informaticienEcole"),
     regleActive("assistanteEtape3"),
@@ -653,7 +789,7 @@ export async function basculerTache(formData: FormData) {
   if (!direction && aLeRole(user, "COMMUNITY_MANAGER") && /signature|contrat/i.test(tache.libelle) && /vidéo|video/i.test(tache.etape.titre)) return;
   if (aLeRole(user, "ADMINISTRATEUR") && !aLeRole(user, "CEO") && /vidéo|video/i.test(tache.libelle) && /vidéo|video/i.test(tache.etape.titre)) return;
   if (!tache.faite && (await bloqueParAcompte(tache.libelle, tache.etape))) {
-    throw new Error("Encaissez d'abord l'acompte : la lettre d'admission définitive en dépend.");
+    throw new Error(messagePaiementBloquant(tache.libelle));
   }
   const faite = !tache.faite;
   await prisma.tacheDossier.update({
@@ -670,7 +806,7 @@ export async function basculerTache(formData: FormData) {
     },
   });
   if (faite && prevenir) {
-    const roles = tache.etape.roles.split(",").filter(Boolean) as Role[];
+    const roles = rolesDeLEtape(etapeAcces).split(",").filter(Boolean) as Role[];
     const collegues = roles.length
       ? await prisma.user.findMany({
           where: { actif: true, id: { not: user.id }, ...filtreParRoles(roles) },
@@ -693,20 +829,28 @@ export async function basculerTache(formData: FormData) {
 
 export async function revenirEtape(formData: FormData) {
   const user = await requireUser();
-  if (estLectureSeule(user)) throw new Error("Ce profil consulte seulement. Les modifications et les suppressions sont fermées.");
+  if (estLectureSeule(user)) return { error: "Ce profil consulte seulement. Les modifications et les suppressions sont fermées." };
   const etape = await prisma.dossierEtape.findUnique({
     where: { id: String(formData.get("etapeId") ?? "") },
     include: { dossier: { include: { etapes: { orderBy: { rang: "asc" } } } } },
   });
-  if (!etape || etape.statut !== "EN_COURS") return;
-  if (!(await regleActive("retourEtape"))) return;
-  if (!peutCloturer(user, etape)) return;
+  if (!etape || etape.statut !== "EN_COURS") return { error: "Cette étape n'est pas ouverte." };
+  if (!(await regleActive("retourEtape"))) return { error: "Le retour d'étape est désactivé." };
+  if (!peutRouvrir(user)) return { error: "La réouverture est réservée à la direction, à l'administrateur, à la responsable commerciale et au responsable production." };
   const precedente = [...etape.dossier.etapes].reverse().find((item) => item.rang < etape.rang && item.statut === "CLOTUREE");
   if (!precedente) return;
   await prisma.$transaction([
     prisma.dossierEtape.update({
       where: { id: etape.id },
-      data: { statut: "A_VENIR", debutLe: null, limiteLe: null, responsableId: null, clotureLe: null },
+      data: {
+        statut: "A_VENIR",
+        debutLe: null,
+        limiteLe: null,
+        responsableId: null,
+        deleguesIds: null,
+        delegation: false,
+        clotureLe: null,
+      },
     }),
     prisma.dossierEtape.update({
       where: { id: precedente.id },
@@ -730,17 +874,16 @@ export async function ajouterDocuments(_etat: EtatAction, formData: FormData): P
   if (estLectureSeule(user)) return { error: "Ce profil consulte seulement. Les modifications et les suppressions sont fermées." };
   const refus = await interdirePartenaire(user);
   if (refus) return { error: refus };
-  const etape = await prisma.dossierEtape.findUnique({ where: { id: String(formData.get("etapeId") ?? "") } });
-  if (!etape || etape.statut !== "EN_COURS") return { error: "Cette étape n'est pas ouverte." };
+  const etape = await chargerEtapePourAcces(String(formData.get("etapeId") ?? ""));
+  if (!etape || (etape.statut !== "EN_COURS" && etape.statut !== "CLOTUREE")) return { error: "Cette étape n'accepte pas de document pour le moment." };
   if (!(await regleActive("documentsMultiples"))) return { error: "L'ajout de plusieurs documents est désactivé dans les règles de gestion." };
   if (!peutPiece(user, etape)) return { error: "Vous ne déposez pas de documents sur cette étape." };
   const fichiers = formData.getAll("fichiers").filter((fichier): fichier is File => fichier instanceof File && fichier.size > 0);
   if (fichiers.length === 0) return { error: "Choisissez au moins un fichier." };
-  const nature = String(formData.get("nature") ?? "").trim();
+  const nature = String(formData.get("nature") ?? "").trim() || "Autre";
   const precision = String(formData.get("precision") ?? "").trim();
   const natures = [...CATEGORIES_DOCUMENT, "Autre"];
-  if (!natures.includes(nature)) return { error: "Choisissez la nature du document." };
-  if (nature === "Autre" && precision.length < 2) return { error: "Précisez la nature du document (exemple : passeport)." };
+  const categorie = natures.includes(nature) ? nature : "Autre";
   if (fichiers.some((fichier) => fichier.size > 10 * 1024 * 1024)) return { error: "Chaque fichier doit faire moins de 10 Mo." };
   const dernier = await prisma.pieceDossier.aggregate({ where: { dossierEtapeId: etape.id }, _max: { ordre: true } });
   let ordre = dernier._max.ordre ?? 0;
@@ -748,13 +891,14 @@ export async function ajouterDocuments(_etat: EtatAction, formData: FormData): P
   await mkdir(dossier, { recursive: true });
   for (const fichier of fichiers) {
     ordre += 1;
+    const base = fichier.name.replace(/\.[^.]+$/, "") || fichier.name;
     const piece = await prisma.pieceDossier.create({
       data: {
         dossierId: etape.dossierId,
         dossierEtapeId: etape.id,
         ordre,
-        libelle: nature === "Autre" ? precision : fichier.name.replace(/\.[^.]+$/, "") || fichier.name,
-        categorie: nature === "Autre" ? "Autre" : nature,
+        libelle: categorie === "Autre" && precision && fichiers.length === 1 ? precision : base,
+        categorie,
         obligatoire: false,
         recue: true,
         recueLe: new Date(),
@@ -765,6 +909,18 @@ export async function ajouterDocuments(_etat: EtatAction, formData: FormData): P
     const nom = `${piece.id}-${Date.now()}-${fichier.name.replace(/[^\w.\-]+/g, "_")}`;
     await writeFile(path.join(dossier, nom), Buffer.from(await fichier.arrayBuffer()));
     await prisma.pieceDossier.update({ where: { id: piece.id }, data: { fichierChemin: nom } });
+  }
+  // DOS-4 : notifier les personnes en charge de l'étape lors d'un ajout de document
+  const destinataires = [...new Set([etape.responsableId, ...(etape.deleguesIds?.split(",") ?? [])].filter((id): id is string => Boolean(id && id !== user.id)))];
+  if (destinataires.length > 0) {
+    await prisma.notificationInterne.createMany({
+      data: destinataires.map((userId) => ({
+        userId,
+        titre: "Nouveau document ajouté",
+        message: `${fichiers.length} document(s) ajouté(s) sur l'étape « ${etape.titre} ».`,
+        lien: `/dossiers/${etape.dossierId}`,
+      })),
+    });
   }
   await prisma.audit.create({
     data: {
@@ -789,8 +945,12 @@ export async function deposerPiece(_etat: EtatAction, formData: FormData): Promi
     include: { etape: true },
   });
   if (!piece) return { error: "Pièce introuvable." };
+  if (piece.etape) {
+    const etapeAcces = await chargerEtapePourAcces(piece.etape.id);
+    if (!etapeAcces || !peutPiece(user, etapeAcces)) return { error: "Vous ne déposez pas de documents sur cette étape." };
+  }
   if (piece.etape && (await bloqueParAcompte(piece.libelle, piece.etape))) {
-    return { error: "Encaissez d'abord l'acompte : la lettre d'admission définitive en dépend." };
+    return { error: messagePaiementBloquant(piece.libelle) };
   }
   const fichier = formData.get("fichier");
   let fichierNom: string | null = piece.fichierNom;
@@ -850,8 +1010,15 @@ export async function retirerPiece(formData: FormData) {
   const user = await requireUser();
   if (estLectureSeule(user)) return { error: "Ce profil consulte seulement. Les modifications et les suppressions sont fermées." };
   if (user.role === "PARTENAIRE") return;
-  const piece = await prisma.pieceDossier.findUnique({ where: { id: String(formData.get("pieceId") ?? "") } });
+  const piece = await prisma.pieceDossier.findUnique({
+    where: { id: String(formData.get("pieceId") ?? "") },
+    include: { etape: true },
+  });
   if (!piece) return;
+  if (piece.etape) {
+    const etapeAcces = await chargerEtapePourAcces(piece.etape.id);
+    if (!etapeAcces || !peutPiece(user, etapeAcces)) return { error: "Vous ne retirez pas de documents sur cette étape." };
+  }
   if (!piece.recue && piece.fichierChemin) {
     const chemin = await refuserDepotClient({ pieceId: piece.id, actor: user });
     if (chemin) await unlink(path.join(process.cwd(), "storage", "pieces", path.basename(chemin))).catch(() => undefined);
@@ -895,43 +1062,139 @@ export async function renvoyerCodeSuivi(_etat: EtatAction, formData: FormData): 
   return null;
 }
 
+export async function renommerPiece(_etat: EtatAction, formData: FormData): Promise<EtatAction> {
+  const user = await requireUser();
+  if (estLectureSeule(user)) return { error: "Ce profil consulte seulement." };
+  const pieceId = String(formData.get("pieceId") ?? "");
+  const libelle = String(formData.get("libelle") ?? "").trim().slice(0, 180);
+  if (libelle.length < 2) return { error: "Indiquez un nom valide (2 caractères minimum)." };
+  const piece = await prisma.pieceDossier.findUnique({
+    where: { id: pieceId },
+    select: { id: true, dossierId: true, dossierEtapeId: true },
+  });
+  if (!piece) return { error: "Document introuvable." };
+  if (piece.dossierEtapeId) {
+    const etapeAcces = await chargerEtapePourAcces(piece.dossierEtapeId);
+    if (!etapeAcces || !peutPiece(user, etapeAcces)) return { error: "Vous ne renommez pas de documents sur cette étape." };
+  } else if (!aLeRole(user, "CEO", "ADMINISTRATEUR", "RESPONSABLE_COMMERCIALE", "ASSISTANTE_ADMINISTRATIVE")) {
+    return { error: "Renommage réservé à l'équipe en charge." };
+  }
+  await prisma.pieceDossier.update({ where: { id: piece.id }, data: { libelle } });
+  rafraichir();
+  return null;
+}
+
+export async function relancerResponsable(_etat: EtatAction, formData: FormData): Promise<EtatAction> {
+  const user = await requireUser();
+  if (estLectureSeule(user)) return { error: "Ce profil consulte seulement." };
+  if (!peutReaffecter(user) && !aLeRole(user, "CEO", "ADMINISTRATEUR", "RESPONSABLE_COMMERCIALE")) {
+    return { error: "Relance réservée à la direction et au pilotage." };
+  }
+  const etapeId = String(formData.get("etapeId") ?? "");
+  const urgent = formData.get("urgent") === "on";
+  const note = String(formData.get("message") ?? "").trim().slice(0, 240);
+  const etapeAcces = await chargerEtapePourAcces(etapeId);
+  if (!etapeAcces || etapeAcces.statut !== "EN_COURS") return { error: "Étape introuvable." };
+  const etape = await prisma.dossierEtape.findUnique({
+    where: { id: etapeId },
+    include: { dossier: { select: { reference: true, id: true } } },
+  });
+  if (!etape) return { error: "Étape introuvable." };
+  const roles = rolesDeLEtape(etapeAcces).split(",").filter(Boolean) as Role[];
+  const ids = [...new Set([etape.responsableId, ...(etape.deleguesIds?.split(",") ?? [])].filter((id): id is string => Boolean(id)))];
+  const cibles = ids.length
+    ? await prisma.user.findMany({ where: { id: { in: ids }, actif: true } })
+    : roles.length
+      ? await prisma.user.findMany({ where: { actif: true, ...filtreParRoles(roles) } })
+      : [];
+  if (cibles.length === 0) return { error: "Aucun responsable trouvé pour cette étape." };
+
+  const titre = urgent ? "Relance URGENTE" : "Relance dossier";
+  const texte = `${etape.dossier.reference} · ${etape.titre}${note ? ` — ${note}` : ""}`;
+  await prisma.notificationInterne.createMany({
+    data: cibles.map((c) => ({
+      userId: c.id,
+      titre,
+      message: texte,
+      lien: `/dossiers/${etape.dossier.id}`,
+    })),
+  });
+  if (urgent) {
+    const smsIds: string[] = [];
+    for (const cible of cibles) {
+      const sms = await prisma.notificationSms.create({
+        data: {
+          telephone: cible.telephone,
+          type: "COLLABORATEUR",
+          dossierId: etape.dossier.id,
+          texte: `EDUDESK URGENT: relance sur ${etape.dossier.reference} (${etape.titre}).`,
+          segments: 1,
+        },
+      });
+      smsIds.push(sms.id);
+    }
+    await flushSms(smsIds);
+  }
+  rafraichir();
+  return null;
+}
+
 export async function reaffecter(_etat: EtatAction, formData: FormData): Promise<EtatAction> {
   const user = await requireUser();
   if (estLectureSeule(user)) return { error: "Ce profil consulte seulement. Les modifications et les suppressions sont fermées." };
   if (!peutReaffecter(user)) return { error: "Vous ne pouvez pas réaffecter un dossier." };
-  const etape = await prisma.dossierEtape.findUnique({ where: { id: String(formData.get("etapeId") ?? "") } });
-  const cible = await prisma.user.findUnique({ where: { id: String(formData.get("userId") ?? "") } });
-  if (!etape || etape.statut !== "EN_COURS" || !cible?.actif) return { error: "Réaffectation impossible." };
-  const delegation = !chargeEtape(cible, etape.roles);
+  const etape = await prisma.dossierEtape.findUnique({
+    where: { id: String(formData.get("etapeId") ?? "") },
+    include: { etapeModele: { select: { roles: true, rolesCloture: true } } },
+  });
+  const ids = [...new Set(formData.getAll("userId").map((v) => String(v).trim()).filter(Boolean))];
+  if (!etape || etape.statut !== "EN_COURS" || ids.length === 0) return { error: "Choisissez au moins une personne." };
+  if (!voitToutLeDossier(user) && !intervientSurEtape(user, etape) && !aLeRole(user, "CEO", "ADMINISTRATEUR")) {
+    return { error: "Réaffectation réservée aux profils en charge de cette étape." };
+  }
+  const trouves = await prisma.user.findMany({ where: { id: { in: ids }, actif: true } });
+  // Conserve l'ordre coché dans le formulaire : le premier reste le responsable principal.
+  const parId = new Map(trouves.map((cible) => [cible.id, cible]));
+  const cibles = ids.map((id) => parId.get(id)).filter((cible): cible is NonNullable<typeof cible> => Boolean(cible));
+  if (cibles.length === 0) return { error: "Réaffectation impossible." };
+  const delegation = cibles.some((cible) => !chargeEtape(cible, rolesDeLEtape(etape)));
   await prisma.dossierEtape.update({
     where: { id: etape.id },
-    data: { responsableId: cible.id, delegation },
-  });
-  await prisma.notificationInterne.create({
     data: {
-      userId: cible.id,
-      titre: delegation ? "Délégation" : "Mission",
-      message: `Dossier réaffecté : ${etape.titre}`,
-      lien: `/dossiers/${etape.dossierId}`,
+      responsableId: cibles[0].id,
+      deleguesIds: cibles.map((c) => c.id).join(","),
+      delegation,
     },
   });
-  const sms = await prisma.notificationSms.create({
-    data: {
-      telephone: cible.telephone,
-      type: "COLLABORATEUR",
-      dossierId: etape.dossierId,
-      texte: `EDUDESK: dossier reaffecte, etape "${etape.titre}".`,
-      segments: 1,
-    },
-  });
-  await flushSms([sms.id]);
+  const smsIds: string[] = [];
+  for (const cible of cibles) {
+    await prisma.notificationInterne.create({
+      data: {
+        userId: cible.id,
+        titre: delegation ? "Délégation" : "Mission",
+        message: `Dossier réaffecté : ${etape.titre}`,
+        lien: `/dossiers/${etape.dossierId}`,
+      },
+    });
+    const sms = await prisma.notificationSms.create({
+      data: {
+        telephone: cible.telephone,
+        type: "COLLABORATEUR",
+        dossierId: etape.dossierId,
+        texte: `EDUDESK: dossier reaffecte, etape "${etape.titre}".`,
+        segments: 1,
+      },
+    });
+    smsIds.push(sms.id);
+  }
+  await flushSms(smsIds);
   await prisma.audit.create({
     data: {
       userId: user.id,
       action: "REAFFECTATION",
       entite: "Dossier",
       entiteId: etape.dossierId,
-      detail: `${cible.prenom} ${cible.nom}`,
+      detail: cibles.map((c) => `${c.prenom} ${c.nom}`).join(", "),
     },
   });
   rafraichir();
@@ -1003,8 +1266,8 @@ export async function modifierDelai(_etat: EtatAction, formData: FormData): Prom
 export async function modifierLimite(_etat: EtatAction, formData: FormData): Promise<EtatAction> {
   const user = await requireUser();
   if (estLectureSeule(user)) return { error: "Ce profil consulte seulement. Les modifications et les suppressions sont fermées." };
-  if (!peutReaffecter(user) && user.role !== "ASSISTANTE_ADMINISTRATIVE") {
-    return { error: "Vous ne pouvez pas modifier cette échéance." };
+  if (!aLeRole(user, "CEO")) {
+    return { error: "Seul le directeur peut modifier l'échéance d'une étape." };
   }
   const valeur = String(formData.get("limite") ?? "");
   const etape = await prisma.dossierEtape.findUnique({ where: { id: String(formData.get("etapeId") ?? "") } });
@@ -1132,6 +1395,123 @@ export async function modifierMontantConvenu(_etat: EtatAction, formData: FormDa
   return null;
 }
 
+function motifSaisi(formData: FormData) {
+  const motif = String(formData.get("motif") ?? "").trim();
+  if (motif.length < 3) return { error: "Le motif de la correction est obligatoire." };
+  return { motif };
+}
+
+function lignesDeContrepassation(
+  ecritures: { journal: string; compte: string; debit: number; credit: number; factureId: string | null }[],
+  montantActuel: number,
+  montantNouveau: number,
+  numero: string,
+  motif: string,
+) {
+  if (ecritures.some((ecriture) => ecriture.debit > 0 && ecriture.credit > 0)) {
+    return { error: "Cette écriture n'est pas une ligne simple. Elle n'a pas été modifiée." as const };
+  }
+  const nets = new Map<string, { journal: string; compte: string; net: number; factureId: string | null }>();
+  for (const ecriture of ecritures) {
+    const cle = `${ecriture.journal}|${ecriture.compte}`;
+    const courant = nets.get(cle) ?? { journal: ecriture.journal, compte: ecriture.compte, net: 0, factureId: ecriture.factureId };
+    courant.net += ecriture.debit - ecriture.credit;
+    if (!courant.factureId && ecriture.factureId) courant.factureId = ecriture.factureId;
+    nets.set(cle, courant);
+  }
+  const utiles = [...nets.values()].filter((ligne) => ligne.net !== 0);
+  if (utiles.length === 0) return { error: "Ces écritures sont déjà soldées. Le montant n'a pas été modifié." as const };
+  if (utiles.some((ligne) => Math.abs(ligne.net) !== montantActuel)) {
+    return { error: "Le solde des écritures ne correspond pas au montant. La correction a été refusée." as const };
+  }
+  const date = new Date();
+  const annulation = `Annulation ${numero} — ${motif}`.slice(0, 180);
+  const rectificatif = `Rectificatif ${numero} — ${motif}`.slice(0, 180);
+  const lignes = utiles.flatMap((ligne) => [
+    {
+      date,
+      journal: ligne.journal,
+      compte: ligne.compte,
+      libelle: annulation,
+      debit: ligne.net < 0 ? -ligne.net : 0,
+      credit: ligne.net > 0 ? ligne.net : 0,
+      factureId: ligne.factureId,
+    },
+    {
+      date,
+      journal: ligne.journal,
+      compte: ligne.compte,
+      libelle: rectificatif,
+      debit: ligne.net > 0 ? montantNouveau : 0,
+      credit: ligne.net < 0 ? montantNouveau : 0,
+      factureId: ligne.factureId,
+    },
+  ]);
+  return { lignes };
+}
+
+export async function corrigerMontantDepense(_etat: EtatAction, formData: FormData): Promise<EtatAction> {
+  const user = await requireUser();
+  if (estLectureSeule(user)) return { error: "Ce profil consulte seulement. Les modifications et les suppressions sont fermées." };
+  if (!peutCorrigerMontant(user)) return { error: "Seuls la comptabilité, l'administrateur et le directeur corrigent un montant." };
+  const montant = entier(formData.get("montant"));
+  const motif = motifSaisi(formData);
+  if ("error" in motif) return motif;
+  if (montant == null || montant <= 0) return { error: "Le montant doit être un nombre entier de francs CFA." };
+  const depense = await prisma.depense.findUnique({ where: { id: String(formData.get("depenseId") ?? "") }, include: { ecritures: true } });
+  if (!depense) return { error: "Dépense introuvable." };
+  if (depense.aPayer) return { error: "Réglez d'abord la dépense. Le montant se corrige une fois l'écriture passée." };
+  if (montant === depense.montant) return null;
+  const contre = lignesDeContrepassation(depense.ecritures, depense.montant, montant, depense.numero, motif.motif);
+  if ("error" in contre) return contre;
+  await prisma.$transaction([
+    prisma.depense.update({ where: { id: depense.id }, data: { montant } }),
+    prisma.ecriture.createMany({ data: contre.lignes.map((ligne) => ({ ...ligne, depenseId: depense.id })) }),
+    prisma.audit.create({
+      data: { userId: user.id, action: "MONTANT_DEPENSE", entite: "Depense", entiteId: depense.id, detail: `${depense.numero} ${depense.montant} → ${montant} · ${motif.motif}` },
+    }),
+  ]);
+  rafraichir();
+  return null;
+}
+
+export async function corrigerMontantPaiement(_etat: EtatAction, formData: FormData): Promise<EtatAction> {
+  const user = await requireUser();
+  if (estLectureSeule(user)) return { error: "Ce profil consulte seulement. Les modifications et les suppressions sont fermées." };
+  if (!peutCorrigerMontant(user)) return { error: "Seuls la comptabilité, l'administrateur et le directeur corrigent un montant." };
+  const montant = entier(formData.get("montant"));
+  const motif = motifSaisi(formData);
+  if ("error" in motif) return motif;
+  if (montant == null || montant <= 0) return { error: "Le montant doit être un nombre entier de francs CFA." };
+  const paiement = await prisma.paiement.findUnique({
+    where: { id: String(formData.get("paiementId") ?? "") },
+    include: {
+      ecritures: true,
+      facture: { select: { id: true } },
+      factureReglee: { include: { reglements: { select: { id: true, montant: true } } } },
+    },
+  });
+  if (!paiement) return { error: "Paiement introuvable." };
+  if (montant === paiement.montant) return null;
+  if (paiement.factureReglee) {
+    const autres = paiement.factureReglee.reglements.filter((reglement) => reglement.id !== paiement.id).reduce((somme, reglement) => somme + reglement.montant, 0);
+    const plafond = paiement.factureReglee.montant - autres;
+    if (montant > plafond) return { error: `Le montant dépasse le reste de la facture (${plafond} F CFA).` };
+  }
+  const contre = lignesDeContrepassation(paiement.ecritures, paiement.montant, montant, paiement.numero, motif.motif);
+  if ("error" in contre) return contre;
+  await prisma.$transaction([
+    prisma.paiement.update({ where: { id: paiement.id }, data: { montant } }),
+    ...(paiement.facture ? [prisma.facture.update({ where: { id: paiement.facture.id }, data: { montant, rectificatif: true } })] : []),
+    prisma.ecriture.createMany({ data: contre.lignes.map((ligne) => ({ ...ligne, paiementId: paiement.id })) }),
+    prisma.audit.create({
+      data: { userId: user.id, action: "MONTANT_PAIEMENT", entite: "Dossier", entiteId: paiement.dossierId, detail: `${paiement.numero} ${paiement.montant} → ${montant} · ${motif.motif}` },
+    }),
+  ]);
+  rafraichir();
+  return null;
+}
+
 export async function creerDepense(_etat: EtatAction, formData: FormData): Promise<EtatAction> {
   const user = await requireUser();
   if (estLectureSeule(user)) return { error: "Ce profil consulte seulement. Les modifications et les suppressions sont fermées." };
@@ -1139,17 +1519,35 @@ export async function creerDepense(_etat: EtatAction, formData: FormData): Promi
   const categorie = String(formData.get("categorie") ?? "") as CategorieDepense;
   const mode = String(formData.get("mode") ?? "") as ModePaiement;
   if (!CATEGORIES_DEPENSE.some((item) => item.value === categorie)) return { error: "Choisissez une catégorie." };
+  const libelle = String(formData.get("libelle") ?? "").trim();
+  if (categorie === "AUTRE" && libelle.length < 3) return { error: "Précisez la nature de la dépense." };
   if (!MODES.some((item) => item.value === mode)) return { error: "Choisissez le moyen de paiement." };
   const montant = entier(formData.get("montant"));
   const resultat = await enregistrerDepense({
     date: jourSaisi(formData.get("date")) ?? new Date(),
     categorie,
-    libelle: String(formData.get("libelle") ?? "").trim(),
+    libelle: libelle,
     montant: montant ?? 0,
     mode,
     fournisseur: String(formData.get("fournisseur") ?? "").trim(),
     reference: String(formData.get("reference") ?? "").trim(),
     partenaireId: String(formData.get("partenaireId") ?? "") || null,
+    actor: user,
+  });
+  if (!resultat.ok) return { error: resultat.error };
+  rafraichir();
+  return null;
+}
+
+export async function payerDepense(_etat: EtatAction, formData: FormData): Promise<EtatAction> {
+  const user = await requireUser();
+  if (!peutAnnulerDepense(user)) return { error: "La comptabilité ou la direction règle cette dépense." };
+  const mode = String(formData.get("mode") ?? "") as ModePaiement;
+  if (!MODES.some((item) => item.value === mode)) return { error: "Choisissez le moyen de paiement." };
+  const resultat = await reglerDepense({
+    depenseId: String(formData.get("depenseId") ?? ""),
+    mode,
+    date: jourSaisi(formData.get("date")) ?? new Date(),
     actor: user,
   });
   if (!resultat.ok) return { error: resultat.error };
@@ -1178,12 +1576,34 @@ export async function creerPartenaire(_etat: EtatAction, formData: FormData): Pr
   if (estLectureSeule(user)) return { error: "Ce profil consulte seulement. Les modifications et les suppressions sont fermées." };
   if (!voitPartenaires(user)) return { error: "Réservé à la direction et au commercial." };
   const nom = String(formData.get("nom") ?? "").trim();
-  const type = String(formData.get("type") ?? "").trim() || "Apporteur";
+  const type = String(formData.get("type") ?? "").trim() || "Apporteur d'affaires";
   const telephone = normaliserTelephone(String(formData.get("telephone") ?? ""));
   const email = String(formData.get("email") ?? "").trim().toLowerCase();
+  const convention = String(formData.get("convention") ?? "").trim();
+  const statut = String(formData.get("statut") ?? "Actif");
   if (!nom) return { error: "Le nom du partenaire est obligatoire." };
   if (!telephoneValide(telephone)) return { error: "Téléphone international invalide." };
-  await prisma.partenaire.create({ data: { nom, type, telephone, email: email || null } });
+  if (!["Actif", "Suspendu", "En attente"].includes(statut)) return { error: "Choisissez un statut." };
+  await prisma.partenaire.create({ data: { nom, type, telephone, email: email || null, convention: convention || null, statut } });
+  rafraichir();
+  return null;
+}
+
+export async function modifierPartenaire(_etat: EtatAction, formData: FormData): Promise<EtatAction> {
+  const user = await requireUser();
+  if (estLectureSeule(user)) return { error: "Ce profil consulte seulement. Les modifications et les suppressions sont fermées." };
+  if (!voitPartenaires(user)) return { error: "Réservé à la direction et au commercial." };
+  const id = String(formData.get("partenaireId") ?? "");
+  const nom = String(formData.get("nom") ?? "").trim();
+  const type = String(formData.get("type") ?? "").trim();
+  const telephone = normaliserTelephone(String(formData.get("telephone") ?? ""));
+  const email = String(formData.get("email") ?? "").trim().toLowerCase();
+  const convention = String(formData.get("convention") ?? "").trim();
+  const statut = String(formData.get("statut") ?? "Actif");
+  if (!nom || !type) return { error: "Le nom et le type sont obligatoires." };
+  if (!telephoneValide(telephone)) return { error: "Téléphone international invalide." };
+  if (!["Actif", "Suspendu", "En attente"].includes(statut)) return { error: "Choisissez un statut." };
+  await prisma.partenaire.update({ where: { id }, data: { nom, type, telephone, email: email || null, convention: convention || null, statut } });
   rafraichir();
   return null;
 }
@@ -1229,6 +1649,7 @@ export async function ajouterMateriel(_etat: EtatAction, formData: FormData): Pr
       acquisLe: jourSaisi(formData.get("acquisLe")),
       localisation: String(formData.get("localisation") ?? "").trim() || null,
       affecteAId: String(formData.get("affecteAId") ?? "") || null,
+      ajouteParId: user.id,
     },
   });
   await prisma.audit.create({
@@ -1236,6 +1657,18 @@ export async function ajouterMateriel(_etat: EtatAction, formData: FormData): Pr
   });
   rafraichir();
   return null;
+}
+
+export async function supprimerMateriel(formData: FormData) {
+  const user = await requireUser();
+  if (estLectureSeule(user)) return { error: "Ce profil consulte seulement. Les modifications et les suppressions sont fermées." };
+  const materiel = await prisma.materiel.findUnique({ where: { id: String(formData.get("materielId") ?? "") } });
+  if (!materiel || !peutRetirerMateriel(user, materiel)) return { error: "Vous ne retirez que le matériel que vous avez ajouté." };
+  await prisma.materiel.delete({ where: { id: materiel.id } });
+  await prisma.audit.create({
+    data: { userId: user.id, action: "MATERIEL_SUPPRIME", entite: "Materiel", entiteId: materiel.id, detail: materiel.designation },
+  });
+  rafraichir();
 }
 
 export async function modifierMateriel(formData: FormData) {
@@ -1261,8 +1694,21 @@ export async function demanderConge(_etat: EtatAction, formData: FormData): Prom
   if (!TYPES_CONGE.some((item) => item.value === type)) return { error: "Choisissez le type d'absence." };
   if (!debut || !fin) return { error: "Indiquez les dates de début et de fin." };
   if (fin < debut) return { error: "La fin précède le début." };
+  const aujourdhui = debutJourAbidjan();
+  if (type === "CONGE" && debut < new Date(aujourdhui.getTime() + 7 * 864e5)) {
+    return { error: "Un congé se demande au moins une semaine avant le jour de départ." };
+  }
+  if (type === "PERMISSION" && debut < new Date(aujourdhui.getTime() + 2 * 864e5)) {
+    return { error: "Une permission se demande au moins 48 h avant le jour." };
+  }
+  const precision = String(formData.get("precision") ?? "").trim();
+  if (type === "DEPLACEMENT" && precision !== "Administratif" && precision !== "Professionnel") {
+    return { error: "Indiquez si le déplacement est administratif ou professionnel." };
+  }
   const motif = String(formData.get("motif") ?? "").trim();
-  await prisma.conge.create({ data: { userId: user.id, type, debut, fin, motif: motif || null } });
+  await prisma.conge.create({
+    data: { userId: user.id, type, debut, fin, motif: motif || null, precision: type === "DEPLACEMENT" ? precision : null },
+  });
   const valideurs = await prisma.user.findMany({ where: { actif: true, ...filtreParRoles(["CEO", "ADMINISTRATEUR"]), NOT: { id: user.id } } });
   await prisma.notificationInterne.createMany({
     data: valideurs.map((valideur) => ({
@@ -1284,7 +1730,8 @@ export async function traiterConge(formData: FormData) {
   if (decision !== "VALIDE" && decision !== "REFUSE") return;
   const conge = await prisma.conge.findUnique({ where: { id: String(formData.get("congeId") ?? "") } });
   if (!conge || conge.statut !== "DEMANDE") return;
-  await prisma.conge.update({ where: { id: conge.id }, data: { statut: decision, traiteParId: user.id } });
+  const observation = String(formData.get("observation") ?? "").trim().slice(0, 300) || null;
+  await prisma.conge.update({ where: { id: conge.id }, data: { statut: decision, traiteParId: user.id, observation } });
   await prisma.notificationInterne.create({
     data: {
       userId: conge.userId,
@@ -1416,6 +1863,25 @@ export async function supprimerUtilisateur(formData: FormData) {
     await tx.client.updateMany({ where: { responsableId: id }, data: { responsableId: null } });
     await tx.materiel.updateMany({ where: { affecteAId: id }, data: { affecteAId: null } });
     await tx.traduction.updateMany({ where: { traducteurId: id }, data: { traducteurId: null } });
+    // Étapes ouvertes : retire le responsable / délégué (CSV) avant suppression du compte.
+    await tx.dossierEtape.updateMany({ where: { responsableId: id }, data: { responsableId: null } });
+    const avecDelegue = await tx.dossierEtape.findMany({
+      where: { deleguesIds: { contains: id } },
+      select: { id: true, deleguesIds: true, responsableId: true },
+    });
+    for (const etape of avecDelegue) {
+      const reste = (etape.deleguesIds ?? "")
+        .split(",")
+        .map((item) => item.trim())
+        .filter((item) => item && item !== id);
+      await tx.dossierEtape.update({
+        where: { id: etape.id },
+        data: {
+          deleguesIds: reste.length ? reste.join(",") : etape.responsableId,
+          delegation: false,
+        },
+      });
+    }
     await tx.audit.updateMany({ where: { userId: id }, data: { userId: null } });
     await tx.groupe.updateMany({ where: { creeParId: id }, data: { creeParId: user.id } });
     await tx.notificationInterne.deleteMany({ where: { userId: id } });

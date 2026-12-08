@@ -16,6 +16,7 @@ export async function GET(request: Request) {
 
   const messages = await prisma.message.findMany({
     where: {
+      supprimeLe: null,
       OR: [{ deId: user.id }, { aId: user.id }],
       de: { actif: true, role: { not: "PARTENAIRE" } },
       a: { actif: true, role: { not: "PARTENAIRE" } },

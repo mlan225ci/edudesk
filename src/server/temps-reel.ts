@@ -15,7 +15,7 @@ export type MessageGroupeFlux = {
 
 export const INCLURE_FLUX = {
   de: { select: { prenom: true, nom: true } },
-  reponseA: { select: { id: true, deId: true, texte: true, fichierNom: true, duree: true, de: { select: { prenom: true, nom: true } } } },
+  reponseA: { select: { id: true, deId: true, texte: true, fichierNom: true, duree: true, supprimeLe: true, de: { select: { prenom: true, nom: true } } } },
 } as const;
 
 export type MessageFlux = {
@@ -28,11 +28,14 @@ export type MessageFlux = {
   deNom: string;
   fichier: FichierFlux | null;
   reponse: ReponseFlux | null;
+  modifieLe: string | null;
+  supprimeLe: string | null;
   cle?: string;
 };
 
 export type EvenementFlux =
   | { type: "message"; message: MessageFlux }
+  | { type: "message-maj"; message: MessageFlux }
   | { type: "lu"; par: string }
   | { type: "compteur"; nonLus: number }
   | { type: "ecrit"; par: string }
@@ -117,7 +120,9 @@ export function versFlux(
     fichierType?: string | null;
     fichierTaille?: number | null;
     duree?: number | null;
-    reponseA?: { id: string; deId: string; texte: string; fichierNom: string | null; duree: number | null; de: { prenom: string; nom: string } } | null;
+    modifieLe?: Date | null;
+    supprimeLe?: Date | null;
+    reponseA?: { id: string; deId: string; texte: string; fichierNom: string | null; duree: number | null; supprimeLe?: Date | null; de: { prenom: string; nom: string } } | null;
   },
   cle?: string,
 ): MessageFlux {
@@ -128,6 +133,8 @@ export function versFlux(
     aId: message.aId,
     texte: message.texte,
     creeLe: message.creeLe.toISOString(),
+    modifieLe: message.modifieLe?.toISOString() ?? null,
+    supprimeLe: message.supprimeLe?.toISOString() ?? null,
     lu: message.lu,
     deNom: `${message.de.prenom} ${message.de.nom}`.trim(),
     fichier: message.fichierNom

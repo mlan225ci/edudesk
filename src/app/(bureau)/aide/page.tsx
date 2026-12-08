@@ -1,5 +1,7 @@
 import Link from "next/link";
 import { CircleHelp } from "lucide-react";
+import { voitDemandesVisuel, voitEcoles, voitPlanSocial } from "@/server/permissions";
+import { requireUser } from "@/server/session";
 import { EnTete } from "@/components/ui";
 
 export const metadata = { title: "Aide" };
@@ -138,7 +140,14 @@ const AUSSI = [
   { href: "/parametres", label: "Paramètres" },
 ];
 
-export default function PageAide() {
+export default async function PageAide() {
+  const user = await requireUser();
+  const aussi = [
+    ...AUSSI.filter((lien) => lien.href !== "/ecoles" || voitEcoles(user)),
+    ...(voitPlanSocial(user) || voitDemandesVisuel(user) ? [{ href: "/social", label: "Social media" }] : []),
+    { href: "/calendrier-tiktok", label: "Calendrier TikTok" },
+    ...(user.role !== "PARTENAIRE" ? [{ href: "/depannage", label: "Dépannage" }] : []),
+  ];
   return (
     <div className="space-y-8">
       <EnTete
@@ -146,6 +155,19 @@ export default function PageAide() {
         titre="Aide"
         description="Parcours de démonstration, page par page, avec les écrans tels qu'ils apparaissent dans l'application."
       />
+
+      <section className="flex flex-wrap items-end justify-between gap-4 rounded-2xl border border-desk/25 bg-white p-5">
+        <div className="max-w-3xl">
+          <p className="text-xs font-semibold tracking-wide text-desk uppercase">Document temporaire</p>
+          <h2 className="mt-1 text-lg font-bold">Rapport des corrections</h2>
+          <p className="mt-1 text-sm leading-6 text-ink/65">
+            Mise en phase des cinq procédures avec le cahier des charges, avec les captures et le relevé des modèles. Ouvrez-le, puis enregistrez-le en PDF.
+          </p>
+        </div>
+        <Link href="/aide/rapport" className="bouton shrink-0">
+          Ouvrir le rapport
+        </Link>
+      </section>
 
       <nav aria-label="Sommaire" className="flex flex-wrap gap-2">
         {CHAPITRES.map((chapitre) => (
@@ -176,7 +198,7 @@ export default function PageAide() {
           Selon le profil, le menu affiche aussi ces espaces. Les paramètres, les accès et l'historique complet sont réservés à la direction et à l'administrateur.
         </p>
         <div className="mt-4 flex flex-wrap gap-2">
-          {AUSSI.map((lien) => (
+          {aussi.map((lien) => (
             <Link key={lien.href} href={lien.href} className="rounded-full bg-paper px-3 py-1.5 text-sm font-medium text-ink/80 ring-1 ring-ink/10 transition hover:bg-ink hover:text-white">
               {lien.label}
             </Link>

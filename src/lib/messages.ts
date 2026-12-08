@@ -9,7 +9,8 @@ export function tailleTexte(octets: number) {
   return `${(octets / (1024 * 1024)).toLocaleString("fr-FR", { maximumFractionDigits: 1 })} Mo`;
 }
 
-export function apercuMessage(message: { texte: string; fichierNom?: string | null; duree?: number | null; fichier?: { nom: string; duree: number | null } | null }) {
+export function apercuMessage(message: { texte: string; supprimeLe?: Date | string | null; fichierNom?: string | null; duree?: number | null; fichier?: { nom: string; duree: number | null } | null }) {
+  if (message.supprimeLe) return "Message supprimé";
   if (message.texte) return message.texte;
   const duree = message.fichier ? message.fichier.duree : message.duree;
   const nom = message.fichier ? message.fichier.nom : message.fichierNom;

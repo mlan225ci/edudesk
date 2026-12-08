@@ -37,6 +37,7 @@ export function Formulaire({
   boutonClassName = "bouton",
   icone,
   autoriser = false,
+  desactive = false,
   onSucces,
 }: {
   action: (etat: EtatAction, data: FormData) => Promise<EtatAction>;
@@ -48,6 +49,7 @@ export function Formulaire({
   boutonClassName?: string;
   icone?: React.ReactNode;
   autoriser?: boolean;
+  desactive?: boolean;
   onSucces?: () => void;
 }) {
   const formulaire = useRef<HTMLFormElement>(null);
@@ -85,7 +87,7 @@ export function Formulaire({
           </div>
         </div>
       ) : null}
-      <button className={boutonClassName} disabled={pending}>
+      <button className={`${boutonClassName} disabled:cursor-not-allowed disabled:opacity-50`} disabled={pending || desactive}>
         {pending ? <Loader2 size={16} className="animate-spin" /> : icone}
         {pending ? "Enregistrement…" : submit}
       </button>

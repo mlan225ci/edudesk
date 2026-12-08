@@ -10,10 +10,12 @@ import {
   Download,
   FileText,
   FolderOpen,
+  History,
   Loader2,
   Mic,
   Paperclip,
   Pause,
+  Pencil,
   Play,
   ArrowLeft,
   Reply,
@@ -53,7 +55,14 @@ import {
   usePresence,
   type EvenementClient,
 } from "@/components/centre-messages";
-import { marquerLu, posterMessage } from "@/server/messages-actions";
+import {
+  historiqueMessage,
+  marquerLu,
+  modifierMessage,
+  posterMessage,
+  supprimerMessage as supprimerMessageAction,
+  type VersionAffichee,
+} from "@/server/messages-actions";
 import type { FichierFlux, MessageFlux, ReponseFlux } from "@/server/temps-reel";
 
 type Ligne = MessageFlux & { etat?: "envoi" | "echec" };
@@ -280,14 +289,18 @@ export function Conversation({
   initiaux,
   cible = null,
   rechercheInitiale = "",
+  historiqueVoit = false,
 }: {
   moiId: string;
   correspondant: { id: string; prenom: string; nom: string; role: string; vuLe: string | null };
   initiaux: MessageFlux[];
   cible?: string | null;
   rechercheInitiale?: string;
+  historiqueVoit?: boolean;
 }) {
   const [messages, setMessages] = useState<Ligne[]>(initiaux);
+  const [edition, setEdition] = useState<{ id: string; texte: string } | null>(null);
+  const [historique, setHistorique] = useState<{ id: string; versions: VersionAffichee[] | null } | null>(null);
   const [ecrit, setEcrit] = useState(false);
   const [survol, setSurvol] = useState(false);
   const [enregistre, setEnregistre] = useState<number | null>(null);
@@ -485,6 +498,10 @@ export function Conversation({
             else aLire.current = true;
           }
         }
+      } else if (evenement.type === "message-maj") {
+        const message = evenement.message;
+        const concerne = (message.deId === id && message.aId === moiId) || (message.deId === moiId && message.aId === id);
+        if (concerne) setMessages((actuels) => actuels.map((ligne) => (ligne.id === message.id ? { ...ligne, ...message } : ligne)));
       } else if (evenement.type === "lu" && evenement.par === id) {
         setMessages((actuels) => actuels.map((ligne) => (ligne.deId === moiId && !ligne.lu ? { ...ligne, lu: true } : ligne)));
       } else if (evenement.type === "ecrit" && evenement.par === id) {
@@ -549,6 +566,8 @@ export function Conversation({
       deNom: "",
       fichier: null,
       reponse: cite,
+      modifieLe: null,
+      supprimeLe: null,
       etat: "envoi",
     };
     setMessages((actuels) => trier([...actuels.filter((ligne) => ligne.cle !== cle), brouillon]));
@@ -575,6 +594,8 @@ export function Conversation({
       deNom: "",
       fichier: { nom: envoi.fichier.name, type: envoi.fichier.type, taille: envoi.fichier.size, duree: envoi.duree },
       reponse: envoi.reponse,
+      modifieLe: null,
+      supprimeLe: null,
       etat: "envoi",
     };
     setMessages((actuels) => trier([...actuels.filter((ligne) => ligne.cle !== cle), brouillon]));
@@ -619,6 +640,34 @@ export function Conversation({
     const envoi = envoisFichiers.current.get(ligne.cle);
     if (envoi) void expedierFichier(envoi, ligne.cle);
     else void expedier(ligne.texte, ligne.cle, ligne.reponse);
+  };
+
+  const enregistrerEdition = async (ligne: Ligne) => {
+    const texte = (edition?.texte ?? "").replace(/\r/g, "").trim();
+    if (texte === ligne.texte) return setEdition(null);
+    const resultat = await modifierMessage(ligne.id, texte).catch(() => ({ error: "Connexion perdue : modification non enregistrée." }));
+    if ("error" in resultat) return toast(resultat.error, "erreur");
+    setMessages((actuels) => actuels.map((item) => (item.id === ligne.id ? { ...item, ...resultat.message } : item)));
+    setEdition(null);
+  };
+
+  const effacer = async (ligne: Ligne) => {
+    if (!window.confirm("Supprimer ce message pour tout le monde ? Il restera affiché comme supprimé et sa trace sera conservée.")) return;
+    const resultat = await supprimerMessageAction(ligne.id).catch(() => ({ error: "Connexion perdue : suppression non effectuée." }));
+    if ("error" in resultat) return toast(resultat.error, "erreur");
+    setMessages((actuels) => actuels.map((item) => (item.id === ligne.id ? { ...item, ...resultat.message } : item)));
+    if (historique?.id === ligne.id) setHistorique(null);
+  };
+
+  const voirHistorique = async (messageId: string) => {
+    if (historique?.id === messageId) return setHistorique(null);
+    setHistorique({ id: messageId, versions: null });
+    const resultat = await historiqueMessage(messageId).catch(() => ({ error: "Historique indisponible." }));
+    if ("error" in resultat) {
+      setHistorique(null);
+      return toast(resultat.error, "erreur");
+    }
+    setHistorique({ id: messageId, versions: resultat.versions });
   };
 
   const arreterEnregistrement = useCallback((annuler: boolean) => {
@@ -814,6 +863,10 @@ export function Conversation({
             const moi = message.deId === moiId;
             const cite = message.reponse;
             const trouve = trouves.has(message.id);
+            const supprime = Boolean(message.supprimeLe);
+            const enEdition = edition?.id === message.id;
+            const peutAgir = moi && !message.etat && !supprime;
+            const actionsClasses = "grid h-8 w-8 shrink-0 place-items-center rounded-full text-ink/40 hover:bg-ink/5 md:opacity-0 md:group-hover:opacity-100 md:focus-visible:opacity-100";
             return (
               <div
                 key={message.cle && message.etat ? message.cle : message.id}
@@ -821,10 +874,15 @@ export function Conversation({
               >
                 <div
                   id={message.etat ? undefined : `message-${message.id}`}
-                  onDoubleClick={() => repondre(message)}
+                  onDoubleClick={() => (enEdition || supprime ? undefined : repondre(message))}
                   className={`grid max-w-[78%] gap-1.5 rounded-2xl px-3.5 py-2 text-sm transition-shadow ${moi ? "rounded-br-md bg-desk text-white" : "rounded-bl-md bg-paper"} ${message.etat === "envoi" ? "opacity-70" : ""} ${message.etat === "echec" ? "bg-cap/90" : ""} ${courant === message.id && trouve ? "outline-2 outline-offset-2 outline-edu" : ""}`}
                 >
-                  {cite ? (
+                  {supprime ? (
+                    <p className={`flex items-center gap-1.5 italic ${moi ? "text-white/85" : "text-ink/55"}`}>
+                      <Trash2 size={13} className="shrink-0" /> Ce message a été supprimé.
+                    </p>
+                  ) : null}
+                  {!supprime && cite ? (
                     <button
                       type="button"
                       onClick={() => allerAuMessage(cite.id)}
@@ -836,13 +894,42 @@ export function Conversation({
                       <span className={`line-clamp-2 break-words ${moi ? "text-white/80" : "text-ink/60"}`}>{cite.apercu || "Message"}</span>
                     </button>
                   ) : null}
-                  <ContenuFichier message={message} moi={moi} requete={trouve ? requete : ""} />
-                  {message.texte ? (
+                  {!supprime ? <ContenuFichier message={message} moi={moi} requete={trouve ? requete : ""} /> : null}
+                  {enEdition ? (
+                    <div className="grid gap-2">
+                      <textarea
+                        autoFocus
+                        rows={3}
+                        maxLength={4000}
+                        value={edition?.texte ?? ""}
+                        onChange={(event) => setEdition({ id: message.id, texte: event.target.value })}
+                        onKeyDown={(event) => {
+                          if (event.key === "Escape") {
+                            event.preventDefault();
+                            setEdition(null);
+                          } else if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing) {
+                            event.preventDefault();
+                            void enregistrerEdition(message);
+                          }
+                        }}
+                        className="w-full min-w-56 resize-none rounded-lg bg-white/95 px-2.5 py-1.5 text-ink outline-none"
+                        aria-label="Modifier le message"
+                      />
+                      <span className="flex justify-end gap-2 text-xs">
+                        <button type="button" className="rounded-lg px-2.5 py-1 font-semibold text-white/90 hover:bg-white/15" onClick={() => setEdition(null)}>
+                          Annuler
+                        </button>
+                        <button type="button" className="rounded-lg bg-white px-2.5 py-1 font-semibold text-desk hover:bg-white/90" onClick={() => void enregistrerEdition(message)}>
+                          Enregistrer
+                        </button>
+                      </span>
+                    </div>
+                  ) : message.texte && !supprime ? (
                     <p className="whitespace-pre-line break-words">
                       <TexteMessage texte={message.texte} requete={trouve ? requete : ""} dossiers={dossiers} moi={moi} />
                     </p>
                   ) : null}
-                  <p className={`flex items-center justify-end gap-1 text-[11px] ${moi ? "text-white/65" : "text-ink/40"}`} suppressHydrationWarning>
+                  <p className={`flex flex-wrap items-center justify-end gap-1 text-[11px] ${moi ? "text-white/65" : "text-ink/40"}`} suppressHydrationWarning>
                     {message.etat === "envoi" ? (
                       <>
                         <Loader2 size={11} className="animate-spin" /> envoi…
@@ -855,11 +942,40 @@ export function Conversation({
                       <>
                         {formatDate(new Date(message.creeLe))}
                         {moi ? (message.lu ? " · lu" : " · envoyé") : ""}
+                        {message.modifieLe && !supprime ? " · modifié" : ""}
+                        {supprime ? " · supprimé" : ""}
+                        {historiqueVoit && (message.modifieLe || supprime) ? (
+                          <button
+                            type="button"
+                            onClick={() => void voirHistorique(message.id)}
+                            className={`ml-1 inline-flex items-center gap-1 font-semibold underline-offset-2 hover:underline ${moi ? "text-white" : "text-desk"}`}
+                            aria-expanded={historique?.id === message.id}
+                          >
+                            <History size={11} /> Historique
+                          </button>
+                        ) : null}
                       </>
                     )}
                   </p>
+                  {historique?.id === message.id ? (
+                    <div className="grid gap-1.5 rounded-lg bg-white p-2.5 text-xs text-ink/75">
+                      {historique.versions === null ? (
+                        <span className="flex items-center gap-1.5 text-ink/50"><Loader2 size={12} className="animate-spin" /> Chargement…</span>
+                      ) : historique.versions.length === 0 ? (
+                        <span className="text-ink/50">Aucune version antérieure.</span>
+                      ) : (
+                        historique.versions.map((version) => (
+                          <p key={version.id} className="break-words">
+                            <span className="font-semibold text-ink">{version.action === "SUPPRESSION" ? "Supprimé" : "Ancien texte"}</span>{" "}
+                            <span className="text-ink/50">par {version.auteur} · {formatDate(new Date(version.creeLe))}</span>
+                            {version.texte ? <span className="block whitespace-pre-line text-ink/80">« {version.texte} »</span> : null}
+                          </p>
+                        ))
+                      )}
+                    </div>
+                  ) : null}
                 </div>
-                {message.etat ? null : (
+                {message.etat || supprime ? null : (
                   <button
                     type="button"
                     onClick={() => repondre(message)}
@@ -870,6 +986,16 @@ export function Conversation({
                     <Reply size={16} />
                   </button>
                 )}
+                {peutAgir && !message.fichier && !enEdition ? (
+                  <button type="button" onClick={() => setEdition({ id: message.id, texte: message.texte })} className={`${actionsClasses} hover:text-desk`} title="Modifier" aria-label="Modifier ce message">
+                    <Pencil size={15} />
+                  </button>
+                ) : null}
+                {peutAgir && !enEdition ? (
+                  <button type="button" onClick={() => void effacer(message)} className={`${actionsClasses} hover:text-cap`} title="Supprimer" aria-label="Supprimer ce message">
+                    <Trash2 size={15} />
+                  </button>
+                ) : null}
               </div>
             );
           })

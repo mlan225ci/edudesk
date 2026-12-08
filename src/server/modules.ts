@@ -13,8 +13,13 @@ export const MODULES = [
   { id: "depenses", groupe: "Finance", label: "Dépenses", icone: "depenses", description: "Dépenses du bureau.", prefixes: ["/depenses"] },
   { id: "comptabilite", groupe: "Finance", label: "Comptabilité", icone: "comptabilite", description: "Journaux, plan comptable et comptes de trésorerie.", prefixes: ["/comptabilite", "/parametres/comptabilite"] },
   { id: "messagerie", groupe: "Ressources", label: "Messagerie interne", icone: "messages", description: "Messages entre collaborateurs.", prefixes: ["/messages", "/api/messages"] },
+  { id: "rh", groupe: "Ressources", label: "Ressources humaines", icone: "rh", description: "Pointage, retards, postes, congés acquis et sanctions.", prefixes: ["/rh"] },
+  { id: "reunions", groupe: "Ressources", label: "Réunions", icone: "reunion", description: "Réunions et activités inscrites par la direction.", prefixes: ["/reunions"] },
+  { id: "calendrier", groupe: "Ressources", label: "Jours fériés", icone: "calendrier", description: "Calendrier des jours fériés, visible par toute l'équipe.", prefixes: ["/calendrier"] },
   { id: "conges", groupe: "Ressources", label: "Congés et absences", icone: "conges", description: "Demandes d'absence et leur validation.", prefixes: ["/conges"] },
   { id: "inventaire", groupe: "Ressources", label: "Inventaire", icone: "inventaire", description: "Stock et matériel.", prefixes: ["/inventaire"] },
+  { id: "depannage", groupe: "Ressources", label: "Dépannage", icone: "depannage", description: "Demandes d'achat de matériel et de dépannage du bureau.", prefixes: ["/depannage"] },
+  { id: "social", groupe: "Communication", label: "Social media", icone: "social", description: "Calendrier éditorial, publications et calendrier TikTok.", prefixes: ["/social", "/calendrier-tiktok"] },
   { id: "direction", groupe: "Pilotage", label: "Pilotage", icone: "direction", description: "Commissions et relance des retards, affichées sur le tableau de bord.", prefixes: ["/direction"] },
   { id: "rapports", groupe: "Pilotage", label: "Rapports", icone: "rapports", description: "Statistiques et exports.", prefixes: ["/rapports", "/api/rapport"] },
   { id: "notifications", groupe: "Communication", label: "Notifications", icone: "sms", description: "Centre des notifications reçues par les collaborateurs.", prefixes: ["/notifications"] },
@@ -48,7 +53,7 @@ export const lireModules = cache(async function lireModules(): Promise<ModulesAc
 });
 
 export function moduleDuChemin(chemin: string): ModuleId | null {
-  const [cheminNu, recherche = ""] = chemin.split("?");
+  const [cheminNu, recherche = ""] = (chemin.split("#")[0] ?? chemin).split("?");
   const params = new URLSearchParams(recherche);
   if (cheminNu === "/facturation" || cheminNu.startsWith("/facturation/") || /^\/dossiers\/[^/]+\/factures(\/|$)/.test(cheminNu)) {
     const facture = cheminNu.startsWith("/facturation/factures") || /^\/dossiers\/[^/]+\/factures(\/|$)/.test(cheminNu) || params.get("vue") === "factures" || params.get("nouveau") === "facture";

@@ -5,12 +5,13 @@ import { redirect } from "next/navigation";
 import { Banknote, Receipt, Wallet } from "lucide-react";
 import { prisma } from "@/lib/db";
 import { debutJourAbidjan, formatDate, nomComplet, xof } from "@/lib/format";
-import { MODES, TYPES_PAIEMENT, labelMode, labelTypePaiement } from "@/lib/labels";
+import { MODES, TYPES_PAIEMENT, libelleReglement, labelTypePaiement } from "@/lib/labels";
 import { Formulaire } from "@/components/formulaire";
 import { Kpi } from "@/components/graphiques";
 import { Avatar, Badge, Champ, Choix, EnTete, Info, Vide } from "@/components/ui";
-import { encaisser } from "@/server/actions";
+import { corrigerMontantPaiement, encaisser } from "@/server/actions";
 import { aLeDroit } from "@/server/acces";
+import { peutCorrigerMontant } from "@/server/permissions";
 import { requireUser } from "@/server/session";
 import { situationDossiers } from "@/server/stats";
 
@@ -36,6 +37,8 @@ export default async function CaissePage({ searchParams }: { searchParams: Promi
     ...mode,
     total: paiements.filter((paiement) => paiement.mode === mode.value).reduce((somme, paiement) => somme + paiement.montant, 0),
   }));
+  const mobileAncien = paiements.filter((paiement) => paiement.mode === "MOBILE_MONEY").reduce((somme, paiement) => somme + paiement.montant, 0);
+  const corriger = peutCorrigerMontant(user);
   const dossiers = [...situation].sort((a, b) => b.reste - a.reste);
 
   return (
@@ -46,11 +49,12 @@ export default async function CaissePage({ searchParams }: { searchParams: Promi
         description="Enregistrez un paiement : la facture et l'écriture comptable sont créées automatiquement."
       />
 
-      <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
+      <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-3 2xl:grid-cols-5">
         <Kpi titre="Encaissé aujourd'hui" valeur={total} format="xof" ton="vert" icone={Banknote} detail={`${paiements.length} paiement(s)`} />
         {parMode.map((mode) => (
           <Kpi key={mode.value} titre={mode.label} valeur={mode.total} format="xof" />
         ))}
+        {mobileAncien > 0 ? <Kpi titre="Mobile money non ventilé" valeur={mobileAncien} format="xof" /> : null}
       </div>
 
       <div className="grid gap-6 lg:grid-cols-[380px_minmax(0,1fr)]">
@@ -78,11 +82,8 @@ export default async function CaissePage({ searchParams }: { searchParams: Promi
             <Champ label="Montant (F CFA)">
               <input className="champ text-lg font-semibold" name="montant" inputMode="numeric" placeholder="0" required />
             </Champ>
-            <Choix label="Moyen de paiement" name="mode" options={MODES} />
-            <div className="grid gap-4 sm:grid-cols-2">
-              <Champ label="Précision"><input className="champ" name="precision" placeholder="Wave ou Orange Money" /></Champ>
-              <Champ label="N° de reçu"><input className="champ" name="referenceExterne" placeholder="Facultatif" /></Champ>
-            </div>
+            <Choix label="Moyen de paiement" name="mode" options={MODES} colonnes={4} />
+            <Champ label="N° de reçu"><input className="champ" name="referenceExterne" placeholder="Facultatif" /></Champ>
             <Champ label="Date"><input className="champ" type="date" name="date" required defaultValue={new Date().toISOString().slice(0, 10)} /></Champ>
           </Formulaire>
         </article>
@@ -106,7 +107,18 @@ export default async function CaissePage({ searchParams }: { searchParams: Promi
                     </div>
                     <div className="text-right">
                       <p className="font-bold tabular-nums text-vert">+<Montant valeur={paiement.montant} /></p>
-                      <Badge ton="gris">{labelMode(paiement.mode)}{paiement.precision ? ` · ${paiement.precision}` : ""}</Badge>
+                      <Badge ton="gris">{libelleReglement(paiement.mode, paiement.precision)}</Badge>
+                      {corriger ? (
+                        <Formulaire action={corrigerMontantPaiement} submit="Corriger" succes="Contre-passation enregistrée" reinitialiser={false} className="mt-2 grid justify-items-end gap-2">
+                          <input type="hidden" name="paiementId" value={paiement.id} />
+                          <Champ label="Montant">
+                            <input className="champ w-28 text-right" name="montant" inputMode="numeric" defaultValue={paiement.montant} aria-label={`Montant de ${paiement.numero}`} />
+                          </Champ>
+                          <Champ label="Motif">
+                            <input className="champ w-40" name="motif" required minLength={3} placeholder="Motif" aria-label={`Motif de ${paiement.numero}`} />
+                          </Champ>
+                        </Formulaire>
+                      ) : null}
                     </div>
                     {facture ? (
                       <Link className="bouton-second px-3" href={`/facturation/factures/${facture.id}`} title={`Facture ${facture.numero}`}>

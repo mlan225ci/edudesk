@@ -10,8 +10,9 @@ import { Kpi } from "@/components/graphiques";
 import { Tiroir } from "@/components/tiroir";
 import { Badge, Champ, EnTete, Vide } from "@/components/ui";
 import { Onglets } from "@/components/onglets";
-import { ajouterMateriel, modifierMateriel } from "@/server/actions";
+import { ajouterMateriel, modifierMateriel, supprimerMateriel } from "@/server/actions";
 import { aLeDroit } from "@/server/acces";
+import { peutRetirerMateriel } from "@/server/permissions";
 import { requireUser } from "@/server/session";
 
 export const metadata = { title: "Inventaire" };
@@ -124,6 +125,12 @@ export default async function InventairePage({ searchParams }: { searchParams: P
                 </select>
                 <BoutonEnvoi className="bouton-second px-3 py-2 text-xs">OK</BoutonEnvoi>
               </FormAction>
+              {peutRetirerMateriel(user, materiel) ? (
+                <FormAction action={supprimerMateriel} succes="Matériel retiré" confirmer={`Retirer « ${materiel.designation} » de l'inventaire ?`} className="flex justify-end">
+                  <input type="hidden" name="materielId" value={materiel.id} />
+                  <BoutonEnvoi className="bouton-fantome px-3 py-2 text-xs text-cap">Supprimer</BoutonEnvoi>
+                </FormAction>
+              ) : null}
             </article>
           ))}
         </div>

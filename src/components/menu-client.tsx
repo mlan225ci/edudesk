@@ -3,6 +3,7 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { Archive, ArchiveRestore, MoreHorizontal, Trash2 } from "lucide-react";
+import { FormAction } from "@/components/formulaire";
 import { archiverClient, restaurerClient, supprimerClient } from "@/server/actions";
 
 type Etape = "menu" | "archiver" | "supprimer";
@@ -92,13 +93,11 @@ export function MenuClient({ clientId, nom, archive, suppression, suppressionLeg
                   ) : null}
                 </>
               ) : (
-                <form action={action} className="grid gap-2 px-2.5 py-2">
+                <FormAction action={action} succes={etape === "supprimer" ? "Client archivé" : archive ? "Client restauré" : "Client archivé"} className="grid gap-2 px-2.5 py-2">
                   <input type="hidden" name="clientId" value={clientId} />
                   <p className="text-sm leading-5 text-ink/70">
                     {etape === "supprimer"
-                      ? suppressionLegere
-                        ? `Effacer ${nom} seulement si la fiche n'a ni dossier ni paiement. Sinon, archivez-la.`
-                        : `Effacer ${nom}, ses dossiers, ses factures et ses paiements. Cette action est irréversible.`
+                      ? `Archiver ${nom}. Les dossiers et les paiements restent. Le directeur peut restaurer la fiche.`
                       : archive
                         ? `Restaurer ${nom} dans la liste des clients.`
                         : `Retirer ${nom} de la liste. Les dossiers et les paiements restent.`}
@@ -106,10 +105,10 @@ export function MenuClient({ clientId, nom, archive, suppression, suppressionLeg
                   <div className="flex justify-end gap-1.5">
                     <button type="button" className="bouton-fantome" onClick={() => setEtape("menu")}>Annuler</button>
                     <button type="submit" className={etape === "supprimer" ? "rounded-lg bg-cap px-3 py-1.5 text-sm font-semibold text-white hover:bg-cap/90" : "rounded-lg bg-desk px-3 py-1.5 text-sm font-semibold text-white hover:bg-desk/90"}>
-                      {etape === "supprimer" ? "Supprimer" : libelle}
+                      {etape === "supprimer" ? "Archiver" : libelle}
                     </button>
                   </div>
-                </form>
+                </FormAction>
               )}
             </div>,
             document.body,

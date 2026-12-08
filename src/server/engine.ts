@@ -12,12 +12,13 @@ import type {
 import { prisma } from "../lib/db";
 import { lireLignes, type LigneDocument } from "../lib/facturation";
 import { ajouterHeures, compterSegments, delaiCourt, nomComplet, rendreModele, xof } from "../lib/format";
-import { compteCharge, compteTresorerie, labelMode, labelTypePaiement, typePourAcompte } from "../lib/labels";
+import { compteCharge, compteTresorerie, journalDepense, journalEncaissement, labelMode, labelTypePaiement, typePourAcompte } from "../lib/labels";
 import { genererCodeSuivi, lienSuivi } from "../lib/suivi";
-import { aLeRole, chargeEtape, filtreParRoles, type SessionUser } from "./permissions";
+import { lienDemande, libelleLien } from "../lib/liens";
+import { chargerEtapePourAcces } from "./etape-acces";
+import { aLeRole, chargeEtape, filtreParRoles, peutCloturer, type SessionUser } from "./permissions";
 import { emailValide, expedierMail } from "./mail";
 import { lireEntreprise, suiviClientActif, urlPublique } from "./parametres";
-import { regleActive } from "./regles";
 import { envoyerSms } from "./sms";
 
 type Tx = Prisma.TransactionClient;
@@ -47,32 +48,19 @@ async function prochainNumero(tx: Tx, cle: string, prefixe: string) {
 }
 
 async function choisirResponsable(tx: Tx, roles: string[], preferId?: string, dossierId?: string) {
-  const liste = roles.filter(Boolean) as Role[];
+  const liste = roles.map((role) => role.trim()).filter(Boolean) as Role[];
   if (!liste.length) return null;
   if (preferId) {
     const prefere = await tx.user.findFirst({
       where: { id: preferId, actif: true, ...filtreParRoles(liste) },
-      select: { id: true, telephone: true, role: true },
+      select: { id: true, telephone: true, role: true, autresRoles: true },
     });
     if (prefere) return prefere;
   }
-  if (dossierId) {
-    const deja = await tx.dossierEtape.findMany({
-      where: { dossierId, responsableId: { not: null } },
-      select: { responsableId: true },
-    });
-    const ids = [...new Set(deja.map((item) => item.responsableId).filter((id): id is string => Boolean(id)))];
-    if (ids.length) {
-      const connu = await tx.user.findFirst({
-        where: { id: { in: ids }, actif: true, ...filtreParRoles(liste) },
-        select: { id: true, telephone: true, role: true },
-      });
-      if (connu) return connu;
-    }
-  }
+  void dossierId;
   const candidats = await tx.user.findMany({
     where: { actif: true, ...filtreParRoles(liste) },
-    select: { id: true, telephone: true, role: true, prenom: true },
+    select: { id: true, telephone: true, role: true, prenom: true, autresRoles: true },
   });
   if (!candidats.length) return null;
   const charges = await tx.dossierEtape.groupBy({
@@ -81,8 +69,73 @@ async function choisirResponsable(tx: Tx, roles: string[], preferId?: string, do
     _count: { _all: true },
   });
   const compte = new Map(charges.map((item) => [item.responsableId, item._count._all]));
-  candidats.sort((a, b) => (compte.get(a.id) ?? 0) - (compte.get(b.id) ?? 0) || a.prenom.localeCompare(b.prenom, "fr"));
+  // Priorité : rôle principal = 1er rôle de l'étape, puis rôle principal dans la liste,
+  // puis rôle seulement en secondaire — jamais quelqu'un hors liste (déjà filtré).
+  const score = (candidat: { role: Role; autresRoles: Role[] }) => {
+    const secondaires = candidat.autresRoles ?? [];
+    if (candidat.role === liste[0]) return 0;
+    if (liste.includes(candidat.role)) return 1 + Math.max(0, liste.indexOf(candidat.role));
+    const indexSecondaire = liste.findIndex((role) => secondaires.includes(role));
+    return indexSecondaire >= 0 ? 100 + indexSecondaire : 999;
+  };
+  candidats.sort(
+    (a, b) =>
+      score(a) - score(b) ||
+      (compte.get(a.id) ?? 0) - (compte.get(b.id) ?? 0) ||
+      a.prenom.localeCompare(b.prenom, "fr"),
+  );
   return candidats[0];
+}
+
+/** Réassigne le responsable d'une étape ouverte s'il ne correspond plus aux rôles (sauf délégation volontaire). */
+export async function realignerResponsableEtape(
+  tx: Tx,
+  etape: {
+    id: string;
+    roles: string;
+    responsableId: string | null;
+    deleguesIds?: string | null;
+    delegation?: boolean;
+    dossierId?: string;
+  },
+) {
+  const roles = etape.roles.split(",").map((role) => role.trim()).filter(Boolean) as Role[];
+  if (!roles.length) return null;
+  if (etape.delegation) return null;
+  if (etape.responsableId) {
+    const actuel = await tx.user.findFirst({
+      where: { id: etape.responsableId, actif: true, ...filtreParRoles(roles) },
+      select: { id: true },
+    });
+    if (actuel) {
+      // Nettoie les délégués qui ne collent plus aux rôles.
+      if (etape.deleguesIds) {
+        const ids = etape.deleguesIds.split(",").filter(Boolean);
+        const valides = await tx.user.findMany({
+          where: { id: { in: ids }, actif: true, ...filtreParRoles(roles) },
+          select: { id: true },
+        });
+        const ok = valides.map((item) => item.id);
+        if (ok.join(",") !== etape.deleguesIds) {
+          await tx.dossierEtape.update({
+            where: { id: etape.id },
+            data: { deleguesIds: ok.length ? ok.join(",") : etape.responsableId },
+          });
+        }
+      }
+      return actuel;
+    }
+  }
+  const nouveau = await choisirResponsable(tx, roles, undefined, etape.dossierId);
+  await tx.dossierEtape.update({
+    where: { id: etape.id },
+    data: {
+      responsableId: nouveau?.id ?? null,
+      deleguesIds: nouveau?.id ?? null,
+      delegation: false,
+    },
+  });
+  return nouveau;
 }
 
 async function texteModele(tx: Tx, code: string, variables: Record<string, string>) {
@@ -131,6 +184,22 @@ export async function enfilerMail(
   return row;
 }
 
+function heureOuvrable(date = new Date()) {
+  const jour = date.getUTCDay();
+  const heure = date.getUTCHours();
+  return jour >= 1 && jour <= 5 && heure >= 8 && heure < 18;
+}
+
+async function preferences(tx: Tx, userId: string | undefined, obligatoire: boolean) {
+  if (!userId || obligatoire) return { popup: true, email: true, sms: true, emailAdresse: "" };
+  const user = await tx.user.findUnique({
+    where: { id: userId },
+    select: { notifPopup: true, notifEmail: true, notifSms: true, email: true },
+  });
+  if (!user) return { popup: true, email: true, sms: true, emailAdresse: "" };
+  return { popup: user.notifPopup, email: user.notifEmail, sms: user.notifSms, emailAdresse: user.email };
+}
+
 async function planifier(
   tx: Tx,
   outbox: string[],
@@ -144,9 +213,13 @@ async function planifier(
     lien?: string;
     mail?: MailPrevu;
     sansSms?: boolean;
+    sms?: boolean;
   },
 ) {
-  if (input.mail?.a && emailValide(input.mail.a)) {
+  const obligatoire = input.sms === true;
+  const choix = await preferences(tx, input.userId, obligatoire);
+  const mailInterne = Boolean(input.mail?.a && choix.emailAdresse && input.mail.a.trim().toLowerCase() === choix.emailAdresse.trim().toLowerCase());
+  if (input.mail?.a && emailValide(input.mail.a) && (obligatoire || choix.email || !mailInterne)) {
     const contenu = await mailModele(tx, input.mail.code, input.mail.vars, input.dossierId);
     await enfilerMail(tx, outbox, {
       a: input.mail.a,
@@ -156,18 +229,7 @@ async function planifier(
       pieceJointe: input.mail.pieceJointe,
     });
   }
-  if ((input.sansSms && (await regleActive("evolutionEmail"))) || !input.telephone) return;
-  const row = await tx.notificationSms.create({
-    data: {
-      telephone: input.telephone,
-      type: input.type,
-      dossierId: input.dossierId,
-      texte: input.texte,
-      segments: compterSegments(input.texte),
-    },
-  });
-  outbox.push(row.id);
-  if (input.userId) {
+  if (input.userId && (obligatoire || choix.popup)) {
     await tx.notificationInterne.create({
       data: {
         userId: input.userId,
@@ -177,6 +239,17 @@ async function planifier(
       },
     });
   }
+  if (!input.sms || input.sansSms || !input.telephone || (!obligatoire && !choix.sms)) return;
+  const row = await tx.notificationSms.create({
+    data: {
+      telephone: input.telephone,
+      type: input.type,
+      dossierId: input.dossierId,
+      texte: input.texte,
+      segments: compterSegments(input.texte),
+    },
+  });
+  if (heureOuvrable()) outbox.push(row.id);
 }
 
 async function notifierDirection(tx: Tx, outbox: string[], texte: string, dossierId: string, lien: string) {
@@ -257,7 +330,11 @@ async function ouvrirEtape(
   const etape = dossier.etapes.find((item) => item.id === etapeId);
   if (!etape) return;
   const maintenant = new Date();
-  const rolesEtape = etape.roles.split(",").filter(Boolean);
+  const modele = await tx.etapeModele.findFirst({
+    where: { OR: [{ id: etape.etapeModeleId ?? "__aucun__" }, { procedureId: dossier.procedureId, titre: etape.titre }] },
+    select: { roles: true },
+  });
+  const rolesEtape = (modele?.roles ?? etape.roles).split(",").map((role) => role.trim()).filter(Boolean);
   const responsable = await choisirResponsable(tx, rolesEtape, actorId, dossier.id);
   const limiteLe = ajouterHeures(maintenant, etape.delaiHeures);
 
@@ -268,7 +345,9 @@ async function ouvrirEtape(
       debutLe: maintenant,
       limiteLe,
       responsableId: responsable?.id ?? null,
+      deleguesIds: responsable?.id ?? null,
       delegation: false,
+      roles: modele?.roles ?? etape.roles,
       alerteJ1: false,
       alerteRetard: false,
     },
@@ -284,23 +363,16 @@ async function ouvrirEtape(
 
   const vars = variablesDossier(dossier, etape.titre, delaiCourt(etape.delaiHeures));
   const lien = `/dossiers/${dossier.id}`;
+  const personnes = rolesEtape.length
+    ? await tx.user.findMany({
+        where: { actif: true, ...filtreParRoles(rolesEtape as Role[]) },
+        select: { id: true, telephone: true },
+      })
+    : [];
 
-  if (responsable) {
+  if (personnes.length) {
     const texte = await texteModele(tx, "mission", vars);
-    const deja = new Set<string>([responsable.id]);
-    await planifier(tx, outbox, {
-      telephone: responsable.telephone,
-      type: "COLLABORATEUR",
-      dossierId: dossier.id,
-      texte,
-      userId: responsable.id,
-      titre: "Nouvelle mission",
-      lien,
-    });
-    for (const role of rolesEtape) {
-      const personne = await choisirResponsable(tx, [role], undefined, dossier.id);
-      if (!personne || deja.has(personne.id)) continue;
-      deja.add(personne.id);
+    for (const personne of personnes) {
       await planifier(tx, outbox, {
         telephone: personne.telephone,
         type: "COLLABORATEUR",
@@ -309,20 +381,45 @@ async function ouvrirEtape(
         userId: personne.id,
         titre: "Nouvelle mission",
         lien,
+        sms: true,
       });
     }
   } else {
     const texte = await texteModele(tx, "sans_responsable", vars);
     await notifierDirection(tx, outbox, texte, dossier.id, lien);
   }
+
+  if (etape.acompte !== "AUCUN") {
+    const deja = new Set(personnes.map((personne) => personne.id));
+    const comptables = await tx.user.findMany({
+      where: { actif: true, ...filtreParRoles(["COMPTABLE"]) },
+      select: { id: true, telephone: true },
+    });
+    const texteEncaisse = `Encaissement attendu pour ${dossier.reference} : ${etape.titre}.`;
+    for (const personne of comptables) {
+      if (deja.has(personne.id)) continue;
+      await planifier(tx, outbox, {
+        telephone: personne.telephone,
+        type: "COLLABORATEUR",
+        dossierId: dossier.id,
+        texte: texteEncaisse,
+        userId: personne.id,
+        titre: "Encaissement attendu",
+        lien,
+        sms: true,
+      });
+    }
+  }
 }
 
 export async function flushSms(ids: string[]) {
+  const ouvert = heureOuvrable();
   for (const id of ids) {
     if (id.startsWith("mail:")) {
       await expedierMail(id.slice(5));
       continue;
     }
+    if (!ouvert) continue;
     const row = await prisma.notificationSms.findUnique({ where: { id } });
     if (!row || row.statut !== "EN_ATTENTE") continue;
     try {
@@ -389,6 +486,7 @@ export async function creerDossier(input: {
           rang: etape.rang,
           titre: etape.titre,
           roles: etape.roles,
+          rolesCloture: etape.rolesCloture,
           acompte: etape.acompte,
           jalon: etape.jalon,
           choixEcole: etape.choixEcole,
@@ -478,16 +576,18 @@ export async function cloturerEtape(input: {
   const resultat = await prisma.$transaction(async (tx) => {
     const etape = await tx.dossierEtape.findUnique({
       where: { id: input.etapeId },
-      include: { taches: true, pieces: true, issues: { orderBy: { ordre: "asc" } } },
+      include: {
+        taches: true,
+        pieces: true,
+        issues: { orderBy: { ordre: "asc" } },
+      },
     });
     if (!etape || etape.statut !== "EN_COURS") {
       return { ok: false as const, error: "Cette étape n'est pas l'étape en cours." };
     }
 
-    const autorise =
-      aLeRole(input.actor, "CEO", "ADMINISTRATEUR") ||
-      etape.responsableId === input.actor.id ||
-      chargeEtape(input.actor, etape.roles);
+    const etapeAcces = await chargerEtapePourAcces(etape.id);
+    const autorise = peutCloturer(input.actor, etapeAcces ?? etape);
     if (!autorise) return { ok: false as const, error: "Vous ne pouvez pas clôturer cette étape." };
 
     let issue: { libelle: string; effet: EffetIssue } | null = null;
@@ -621,9 +721,9 @@ export async function cloturerEtape(input: {
       return { ok: true as const, dossierId: dossier.id };
     }
 
-    const suivante = [...dossier.etapes]
-      .sort((a, b) => a.rang - b.rang || a.id.localeCompare(b.id))
-      .find((item) => item.id !== etape.id && item.rang > etape.rang && item.statut !== "CLOTUREE");
+    const ordonnees = [...dossier.etapes].sort((a, b) => a.rang - b.rang || a.id.localeCompare(b.id));
+    const index = ordonnees.findIndex((item) => item.id === etape.id);
+    const suivante = index < 0 ? undefined : ordonnees.slice(index + 1).find((item) => item.statut === "A_VENIR");
     let statut = dossier.statut;
     if (!suivante) statut = "DEPART_SUIVI";
     else if (etape.jalon === "CONTRAT") statut = "EN_COURS";
@@ -1098,7 +1198,7 @@ export async function enregistrerPaiement(input: {
   dossierId: string;
   type: TypePaiement;
   montant: number;
-  mode: "ESPECES" | "VIREMENT" | "MOBILE_MONEY";
+  mode: ModePaiement;
   precision?: string;
   referenceExterne?: string;
   dateEncaissement: Date;
@@ -1131,6 +1231,7 @@ export async function enregistrerPaiement(input: {
     const numero = await prochainNumero(tx, "PAY", "PAY");
     const factureNumero = factureReglee ? factureReglee.numero : await prochainNumero(tx, "FAC", "FAC");
     const compte = compteTresorerie(input.mode, input.precision);
+    const journalReglement = journalEncaissement(input.mode, input.precision);
     const libelle = factureReglee ? `Règlement ${factureReglee.numero} ${dossier.reference}` : `${labelTypePaiement(input.type)} ${dossier.reference}`;
 
     const paiement = await tx.paiement.create({
@@ -1182,7 +1283,7 @@ export async function enregistrerPaiement(input: {
         },
         {
           date: input.dateEncaissement,
-          journal: "CAI",
+          journal: journalReglement,
           compte,
           libelle: `Encaissement ${numero}`,
           debit: input.montant,
@@ -1191,7 +1292,7 @@ export async function enregistrerPaiement(input: {
         },
         {
           date: input.dateEncaissement,
-          journal: "CAI",
+          journal: journalReglement,
           compte: "411",
           libelle: `Encaissement ${numero}`,
           credit: input.montant,
@@ -1285,9 +1386,11 @@ export async function enregistrerDepense(input: {
         saisiParId: input.actor.id,
       },
     });
-    const libelle = `${numero} ${input.libelle}`.slice(0, 180);
-    const journal = input.categorie === "SALAIRES" || input.categorie === "IMPOTS" ? "OD" : "ACH";
-    const compte = compteTresorerie(input.mode, `${input.libelle} ${input.reference ?? ""} ${input.fournisseur ?? ""}`);
+    const prefixe = input.categorie === "FRAIS_WAVE" ? "Frais Wave — " : input.categorie === "FRAIS_ORANGE" ? "Frais Orange Money — " : "";
+    const libelle = `${numero} ${prefixe}${input.libelle}`.slice(0, 180);
+    const precision = `${input.libelle} ${input.reference ?? ""} ${input.fournisseur ?? ""}`;
+    const journal = journalDepense(input.categorie, input.mode, precision);
+    const compte = compteTresorerie(input.mode, precision);
     await tx.ecriture.createMany({
       data: [
         { date: input.date, journal, compte: compteCharge(input.categorie), libelle, debit: input.montant, depenseId: depense.id },
@@ -1304,6 +1407,64 @@ export async function enregistrerDepense(input: {
       },
     });
     return { ok: true as const, numero };
+  });
+}
+
+export async function enregistrerDepenseAPayer(input: {
+  date: Date;
+  categorie: CategorieDepense;
+  libelle: string;
+  montant: number;
+  actor: SessionUser;
+}): Promise<{ ok: true; id: string; numero: string } | { ok: false; error: string }> {
+  if (!Number.isInteger(input.montant) || input.montant <= 0) return { ok: false, error: "Le montant doit être un nombre entier de francs CFA." };
+  if (!input.libelle) return { ok: false, error: "Indiquez le motif de la dépense." };
+  return prisma.$transaction(async (tx) => {
+    const numero = await prochainNumero(tx, "DEP", "DEP");
+    const depense = await tx.depense.create({
+      data: {
+        numero,
+        date: input.date,
+        categorie: input.categorie,
+        libelle: input.libelle,
+        montant: input.montant,
+        mode: null,
+        aPayer: true,
+        saisiParId: input.actor.id,
+      },
+    });
+    await tx.audit.create({
+      data: { userId: input.actor.id, action: "DEPENSE", entite: "Depense", entiteId: depense.id, detail: `${numero} ${input.montant} à payer` },
+    });
+    return { ok: true as const, id: depense.id, numero };
+  });
+}
+
+export async function reglerDepense(input: {
+  depenseId: string;
+  mode: ModePaiement;
+  date: Date;
+  actor: SessionUser;
+}): Promise<{ ok: true; numero: string } | { ok: false; error: string }> {
+  return prisma.$transaction(async (tx) => {
+    const depense = await tx.depense.findUnique({ where: { id: input.depenseId }, include: { ecritures: true } });
+    if (!depense?.aPayer) return { ok: false as const, error: "Cette dépense n'est pas en attente de règlement." };
+    if (depense.ecritures.length) return { ok: false as const, error: "Une écriture existe déjà pour cette dépense." };
+    const prefixe = depense.categorie === "FRAIS_WAVE" ? "Frais Wave — " : depense.categorie === "FRAIS_ORANGE" ? "Frais Orange Money — " : "";
+    const libelle = `${depense.numero} ${prefixe}${depense.libelle}`.slice(0, 180);
+    const journal = journalDepense(depense.categorie, input.mode, depense.libelle);
+    const compte = compteTresorerie(input.mode, depense.libelle);
+    await tx.ecriture.createMany({
+      data: [
+        { date: input.date, journal, compte: compteCharge(depense.categorie), libelle, debit: depense.montant, depenseId: depense.id },
+        { date: input.date, journal, compte, libelle, credit: depense.montant, depenseId: depense.id },
+      ],
+    });
+    await tx.depense.update({ where: { id: depense.id }, data: { mode: input.mode, date: input.date, aPayer: false } });
+    await tx.audit.create({
+      data: { userId: input.actor.id, action: "DEPENSE", entite: "Depense", entiteId: depense.id, detail: `${depense.numero} réglée ${input.mode}` },
+    });
+    return { ok: true as const, numero: depense.numero };
   });
 }
 
@@ -1336,12 +1497,50 @@ export async function scannerAlertes() {
               userId: responsable.id,
               titre: "Retard",
               lien,
+              sms: true,
             });
           }
         }
         await notifierDirection(tx, outbox, texte, dossier.id, lien);
+        const copies = await tx.user.findMany({
+          where: {
+            actif: true,
+            ...(etape.responsableId ? { id: { not: etape.responsableId } } : {}),
+            ...filtreParRoles(["RESPONSABLE_COMMERCIALE", "INFORMATICIEN_VISA"]),
+          },
+        });
+        for (const personne of copies) {
+          await planifier(tx, outbox, {
+            telephone: personne.telephone,
+            type: "COLLABORATEUR",
+            dossierId: dossier.id,
+            texte,
+            userId: personne.id,
+            titre: "Étape en retard",
+            lien,
+          });
+        }
         await tx.dossierEtape.update({ where: { id: etape.id }, data: { alerteRetard: true } });
-      } else if (etape.limiteLe <= dans24h && etape.limiteLe >= now && !etape.alerteJ1) {
+      } else {
+        if (etape.debutLe && !etape.alerteMiParcours) {
+          const milieu = new Date(etape.debutLe.getTime() + (etape.limiteLe.getTime() - etape.debutLe.getTime()) / 2);
+          if (now >= milieu && etape.responsableId) {
+            const responsable = await tx.user.findUnique({ where: { id: etape.responsableId } });
+            if (responsable?.actif) {
+              await planifier(tx, outbox, {
+                telephone: responsable.telephone,
+                type: "COLLABORATEUR",
+                dossierId: dossier.id,
+                texte: `Mi-parcours : ${etape.titre} (${dossier.reference}) arrive à la moitié de son délai.`,
+                userId: responsable.id,
+                titre: "Mi-parcours",
+                lien,
+              });
+            }
+            await tx.dossierEtape.update({ where: { id: etape.id }, data: { alerteMiParcours: true } });
+          }
+        }
+        if (etape.limiteLe <= dans24h && etape.limiteLe >= now && !etape.alerteJ1) {
         const texte = await texteModele(tx, "j1", vars);
         if (etape.responsableId) {
           const responsable = await tx.user.findUnique({ where: { id: etape.responsableId } });
@@ -1359,7 +1558,59 @@ export async function scannerAlertes() {
         }
         await notifierDirection(tx, outbox, texte, dossier.id, lien);
         await tx.dossierEtape.update({ where: { id: etape.id }, data: { alerteJ1: true } });
+        }
       }
+    }
+
+    const demain = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate() + 1));
+    const apresDemain = new Date(demain.getTime() + 864e5);
+    const rendezVous = await tx.dossier.findMany({
+      where: { alerteRdvVideo: false, rdvVideoLe: { gte: demain, lt: apresDemain }, archiveLe: null },
+      include: { client: true },
+    });
+    if (rendezVous.length) {
+      const social = await tx.user.findMany({ where: { actif: true, ...filtreParRoles(["COMMUNITY_MANAGER"]) } });
+      for (const dossier of rendezVous) {
+        const heure = dossier.rdvVideoLe?.toISOString().slice(11, 16) ?? "";
+        const texte = `Prise de vue demain ${heure} · ${dossier.client.prenom} ${dossier.client.nom} · ${dossier.reference}`;
+        for (const personne of social) {
+          await planifier(tx, outbox, {
+            telephone: personne.telephone,
+            type: "COLLABORATEUR",
+            dossierId: dossier.id,
+            texte,
+            userId: personne.id,
+            titre: "Prise de vue demain",
+            lien: `/dossiers/${dossier.id}`,
+          });
+        }
+        await tx.dossier.update({ where: { id: dossier.id }, data: { alerteRdvVideo: true } });
+      }
+    }
+
+    const dans7j = new Date(now.getTime() + 7 * 864e5);
+    const liens = (
+      await tx.lienEcheance.findMany({
+        where: { alerteEnvoyee: false, echeanceLe: { lte: dans7j } },
+        include: { dossier: { include: { client: true, procedure: true } } },
+      })
+    ).filter((lien) => lienDemande(lien.dossier.procedure.code, lien.code));
+    for (const lien of liens) {
+      const roles: Role[] = lien.code === "TCF" ? ["COACH", "COACH_RP"] : lien.code === "WES" ? ["INFORMATICIEN_VISA"] : ["INFORMATICIEN_VISA", "RESPONSABLE_COMMERCIALE"];
+      const gens = await tx.user.findMany({ where: { actif: true, ...filtreParRoles(roles) } });
+      const texte = `${libelleLien(lien.code)} de ${lien.dossier.client.prenom} ${lien.dossier.client.nom} arrive à échéance le ${lien.echeanceLe.toISOString().slice(0, 10)}.`;
+      for (const personne of gens) {
+        await planifier(tx, outbox, {
+          telephone: personne.telephone,
+          type: "COLLABORATEUR",
+          dossierId: lien.dossierId,
+          texte,
+          userId: personne.id,
+          titre: "Lien à échéance",
+          lien: `/dossiers/${lien.dossierId}`,
+        });
+      }
+      await tx.lienEcheance.update({ where: { id: lien.id }, data: { alerteEnvoyee: true } });
     }
   });
 

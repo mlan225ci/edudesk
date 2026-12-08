@@ -22,7 +22,17 @@ const PROSPECTS = new Set<Role>(["CEO", "ADMINISTRATEUR", "RESPONSABLE_COMMERCIA
 const PROCEDURES = new Set<Role>(["CEO", "ADMINISTRATEUR", "RESPONSABLE_COMMERCIALE", "COMMERCIAL", "ASSISTANTE_ADMINISTRATIVE"]);
 const DIRECTION = new Set<Role>(["CEO", "ADMINISTRATEUR", "RESPONSABLE_COMMERCIALE"]);
 const ENCAISSER = new Set<Role>(["CEO", "ADMINISTRATEUR", "COMPTABLE", "RESPONSABLE_COMMERCIALE"]);
-const REAFFECTER = new Set<Role>(["CEO", "ADMINISTRATEUR", "RESPONSABLE_COMMERCIALE"]);
+const REAFFECTER = new Set<Role>([
+  "CEO",
+  "ADMINISTRATEUR",
+  "RESPONSABLE_COMMERCIALE",
+  "INFORMATICIEN_VISA",
+  "COMPTABLE",
+  "ASSISTANTE_ADMINISTRATIVE",
+  "COMMUNITY_MANAGER",
+  "MOYENS_GENERAUX",
+  "COACH_RP",
+]);
 const EQUIPE = new Set<Role>(["CEO", "ADMINISTRATEUR"]);
 const DEPENSES = new Set<Role>(["CEO", "ADMINISTRATEUR", "COMPTABLE", "MOYENS_GENERAUX"]);
 const PARTENAIRES = new Set<Role>(["CEO", "ADMINISTRATEUR", "RESPONSABLE_COMMERCIALE", "COMPTABLE"]);
@@ -71,6 +81,10 @@ export function peutAnnulerDepense(porteur: PorteurRoles) {
   return !estLectureSeule(porteur) && aLeRole(porteur, "CEO", "ADMINISTRATEUR", "COMPTABLE");
 }
 
+export function peutCorrigerMontant(porteur: PorteurRoles) {
+  return peutAnnulerDepense(porteur);
+}
+
 export function voitPartenaires(porteur: PorteurRoles) {
   return unDesRoles(porteur, PARTENAIRES);
 }
@@ -79,12 +93,73 @@ export function peutInventaire(porteur: PorteurRoles) {
   return unDesRoles(porteur, INVENTAIRE);
 }
 
+/** Calendrier, visuels, publications et statistiques : direction, social media et responsable commercial. */
+export function voitPlanSocial(porteur: PorteurRoles) {
+  return aLeRole(porteur, "CEO", "ADMINISTRATEUR", "ADMINISTRATEUR_SYSTEME", "COMMUNITY_MANAGER", "RESPONSABLE_COMMERCIALE");
+}
+
+export function peutEcrireSocial(porteur: PorteurRoles) {
+  return !estLectureSeule(porteur) && aLeRole(porteur, "CEO", "ADMINISTRATEUR", "COMMUNITY_MANAGER", "RESPONSABLE_COMMERCIALE");
+}
+
+export function peutDemanderVisuel(porteur: PorteurRoles) {
+  return !estLectureSeule(porteur) && aLeRole(porteur, "CEO", "ADMINISTRATEUR", "COMMUNITY_MANAGER", "RESPONSABLE_COMMERCIALE");
+}
+
+export function voitDemandesVisuel(porteur: PorteurRoles) {
+  return voitPlanSocial(porteur);
+}
+
+export function peutStatutDepannage(porteur: PorteurRoles) {
+  return !estLectureSeule(porteur) && aLeRole(porteur, "CEO", "ADMINISTRATEUR", "MOYENS_GENERAUX", "COMMUNITY_MANAGER");
+}
+
+export function voitTousDepannages(porteur: PorteurRoles) {
+  return aLeRole(porteur, "CEO", "ADMINISTRATEUR", "ADMINISTRATEUR_SYSTEME", "MOYENS_GENERAUX", "COMMUNITY_MANAGER");
+}
+
+export function peutDemanderFonds(porteur: PorteurRoles) {
+  return !estLectureSeule(porteur) && aLeRole(porteur, "COMMUNITY_MANAGER", "MOYENS_GENERAUX");
+}
+
+export function peutValiderFonds(porteur: PorteurRoles) {
+  return !estLectureSeule(porteur) && aLeRole(porteur, "CEO", "ADMINISTRATEUR", "COMPTABLE");
+}
+
+export function voitFonds(porteur: PorteurRoles) {
+  return aLeRole(porteur, "CEO", "ADMINISTRATEUR", "ADMINISTRATEUR_SYSTEME", "COMPTABLE", "COMMUNITY_MANAGER", "MOYENS_GENERAUX");
+}
+
+export function voitRdvVideo(porteur: PorteurRoles) {
+  return aLeRole(porteur, "CEO", "ADMINISTRATEUR", "ADMINISTRATEUR_SYSTEME", "RESPONSABLE_COMMERCIALE", "COMMERCIAL", "ASSISTANTE_ADMINISTRATIVE", "COMMUNITY_MANAGER");
+}
+
+export function peutMarquerRdv(porteur: PorteurRoles) {
+  return !estLectureSeule(porteur) && aLeRole(porteur, "CEO", "ADMINISTRATEUR", "RESPONSABLE_COMMERCIALE", "ASSISTANTE_ADMINISTRATIVE");
+}
+
+export function peutStatutVideo(porteur: PorteurRoles) {
+  return !estLectureSeule(porteur) && aLeRole(porteur, "CEO", "ADMINISTRATEUR", "COMMUNITY_MANAGER");
+}
+
 export function peutModifierMontant(porteur: PorteurRoles) {
   return !estLectureSeule(porteur) && unDesRoles(porteur, MONTANTS);
 }
 
 export function peutValiderConges(porteur: PorteurRoles) {
-  return !estLectureSeule(porteur) && aLeRole(porteur, "CEO", "ADMINISTRATEUR");
+  return !estLectureSeule(porteur) && aLeRole(porteur, "CEO", "ADMINISTRATEUR", "ASSISTANTE_ADMINISTRATIVE");
+}
+
+export function peutVoirRh(porteur: PorteurRoles) {
+  return aLeRole(porteur, "CEO", "ADMINISTRATEUR", "ADMINISTRATEUR_SYSTEME", "ASSISTANTE_ADMINISTRATIVE");
+}
+
+export function peutGererRh(porteur: PorteurRoles) {
+  return !estLectureSeule(porteur) && aLeRole(porteur, "CEO", "ADMINISTRATEUR", "ASSISTANTE_ADMINISTRATIVE");
+}
+
+export function peutEcrireObservation(porteur: PorteurRoles) {
+  return !estLectureSeule(porteur) && aLeRole(porteur, "CEO", "ADMINISTRATEUR", "ASSISTANTE_ADMINISTRATIVE", "RESPONSABLE_COMMERCIALE");
 }
 
 export function voitRapports(porteur: PorteurRoles) {
@@ -92,7 +167,7 @@ export function voitRapports(porteur: PorteurRoles) {
 }
 
 export function voitTousLesDossiers(porteur: PorteurRoles) {
-  return rolesEffectifs(porteur).some((role) => role !== "PARTENAIRE");
+  return aLeRole(porteur, "CEO", "ADMINISTRATEUR", "ADMINISTRATEUR_SYSTEME", "RESPONSABLE_COMMERCIALE") || (typeof porteur !== "string" && porteur.role === "PARTENAIRE");
 }
 
 export function voitFinance(porteur: PorteurRoles) {
@@ -120,22 +195,138 @@ export function chargeEtape(porteur: PorteurRoles, roles: string) {
   return rolesEffectifs(porteur).some((role) => liste.includes(role));
 }
 
-export function peutEcoles(porteur: PorteurRoles) {
-  return unDesRoles(porteur, PROCEDURES) || aLeRole(porteur, "INFORMATICIEN_ECOLE", "INFORMATICIEN_FRANCE");
+/** Rôles effectifs de l'étape : le modèle de procédure fait foi (ajout comme retrait). */
+export function rolesDeLEtape(etape: {
+  roles: string;
+  rolesCloture?: string | null;
+  etapeModele?: { roles?: string | null; rolesCloture?: string | null } | null;
+}) {
+  const source = (etape.etapeModele?.roles ?? etape.roles ?? "").split(",");
+  return Array.from(new Set(source.map((role) => role.trim()).filter(Boolean))).join(",");
 }
 
-export function peutCandidatures(porteur: PorteurRoles, restreindreCommercial = true) {
-  if (estLectureSeule(porteur)) return false;
-  if (
-    restreindreCommercial &&
-    aLeRole(porteur, "COMMERCIAL") &&
-    !aLeRole(porteur, "CEO", "ADMINISTRATEUR", "RESPONSABLE_COMMERCIALE", "INFORMATICIEN_ECOLE", "INFORMATICIEN_FRANCE", "ASSISTANTE_ADMINISTRATIVE")
-  ) {
-    return false;
+export function rolesClotureDeLEtape(etape: {
+  roles: string;
+  rolesCloture?: string | null;
+  etapeModele?: { roles?: string | null; rolesCloture?: string | null } | null;
+}) {
+  const roles = rolesDeLEtape(etape).split(",");
+  const sourceCloture = etape.etapeModele
+    ? (etape.etapeModele.rolesCloture ?? etape.etapeModele.roles ?? "")
+    : (etape.rolesCloture ?? etape.roles ?? "");
+  // Les rôles de l'étape peuvent toujours clôturer ; rolesCloture du modèle peut en ajouter.
+  return Array.from(
+    new Set([...sourceCloture.split(","), ...roles].map((role) => role.trim()).filter(Boolean)),
+  ).join(",");
+}
+
+type EtapeAcces = {
+  responsableId: string | null;
+  deleguesIds?: string | null;
+  delegation?: boolean;
+  roles: string;
+  rolesCloture?: string | null;
+  jalon?: string | null;
+  choixEcole?: boolean;
+  etapeModele?: { roles?: string | null; rolesCloture?: string | null } | null;
+};
+
+/** Personne nommée sur l'étape (responsable ou délégué). */
+export function estDesigneSurEtape(user: SessionUser, etape: EtapeAcces) {
+  if (etape.responsableId === user.id) return true;
+  if (etape.deleguesIds && etape.deleguesIds.split(",").includes(user.id)) return true;
+  return false;
+}
+
+/** Un rôle placé sur l'étape (ou le responsable / délégué) peut agir sur toute la partie. */
+export function intervientSurEtape(user: SessionUser, etape: EtapeAcces) {
+  if (estLectureSeule(user) || user.role === "PARTENAIRE") return false;
+  if (aLeRole(user, "CEO", "ADMINISTRATEUR")) return true;
+  if (estDesigneSurEtape(user, etape)) return true;
+  return chargeEtape(user, rolesDeLEtape(etape));
+}
+
+/**
+ * Cocher / reprendre une tâche : réservé aux personnes désignées sur l'étape
+ * (responsable, délégués) ou, à défaut de désignation stricte, aux profils de l'étape.
+ * Direction / admin passent toujours.
+ */
+export function peutManipulerTache(user: SessionUser, etape: EtapeAcces) {
+  if (estLectureSeule(user) || user.role === "PARTENAIRE") return false;
+  if (aLeRole(user, "CEO", "ADMINISTRATEUR")) return true;
+  if (estDesigneSurEtape(user, etape)) {
+    // Délégation volontaire hors rôle : OK. Sinon le désigné doit coller aux rôles de l'étape.
+    if (etape.delegation) return true;
+    return chargeEtape(user, rolesDeLEtape(etape));
   }
-  return rolesEffectifs(porteur).some(
-    (role) => role !== "PARTENAIRE" && role !== "COMPTABLE" && role !== "MOYENS_GENERAUX" && (restreindreCommercial ? role !== "COMMERCIAL" : true),
-  );
+  // Pas encore de responsable nommé : les profils de l'étape peuvent avancer.
+  if (!etape.responsableId && !etape.deleguesIds) return chargeEtape(user, rolesDeLEtape(etape));
+  return false;
+}
+
+export function intervientSurDossier(user: SessionUser, etapes: EtapeAcces[]) {
+  if (aLeRole(user, "CEO", "ADMINISTRATEUR", "ADMINISTRATEUR_SYSTEME", "RESPONSABLE_COMMERCIALE")) return true;
+  return etapes.some((etape) => intervientSurEtape(user, etape));
+}
+
+/** Accès aux commandes liées à une partie de procédure dès qu'on figure sur l'étape concernée. */
+export function peutAgirPartieProcedure(user: SessionUser, etapes: EtapeAcces[], filtre?: (etape: EtapeAcces) => boolean) {
+  if (estLectureSeule(user) || user.role === "PARTENAIRE") return false;
+  const cibles = filtre ? etapes.filter(filtre) : etapes;
+  return cibles.some((etape) => intervientSurEtape(user, etape));
+}
+
+/** Direction / responsable : voient tout le dossier. Les autres ne voient que leurs étapes. */
+export function voitToutLeDossier(user: SessionUser) {
+  return aLeRole(user, "CEO", "ADMINISTRATEUR", "ADMINISTRATEUR_SYSTEME", "RESPONSABLE_COMMERCIALE");
+}
+
+/** Étapes encore visibles pour ce profil (modèle de procédure à jour). */
+export function etapesConcernant<T extends EtapeAcces>(user: SessionUser, etapes: T[]): T[] {
+  if (voitToutLeDossier(user)) return etapes;
+  return etapes.filter((etape) => intervientSurEtape(user, etape));
+}
+
+export function peutRetirerMateriel(user: SessionUser, materiel: { ajouteParId: string | null }) {
+  if (estLectureSeule(user) || !peutInventaire(user)) return false;
+  if (aLeRole(user, "CEO", "ADMINISTRATEUR")) return true;
+  return materiel.ajouteParId === user.id;
+}
+
+export function voitLogements(porteur: PorteurRoles) {
+  return aLeRole(porteur, "CEO", "ADMINISTRATEUR", "ADMINISTRATEUR_SYSTEME", "RESPONSABLE_COMMERCIALE", "ASSISTANTE_ADMINISTRATIVE", "INFORMATICIEN_VISA", "INFORMATICIEN_ECOLE", "INFORMATICIEN_FRANCE");
+}
+
+export function peutGererLogements(porteur: PorteurRoles) {
+  return !estLectureSeule(porteur) && aLeRole(porteur, "CEO", "ADMINISTRATEUR", "INFORMATICIEN_VISA", "INFORMATICIEN_ECOLE", "INFORMATICIEN_FRANCE");
+}
+
+export function voitObjectifs(porteur: PorteurRoles) {
+  return aLeRole(porteur, "CEO", "ADMINISTRATEUR", "ADMINISTRATEUR_SYSTEME", "RESPONSABLE_COMMERCIALE", "COMMERCIAL");
+}
+
+export function peutFixerObjectifs(porteur: PorteurRoles) {
+  return !estLectureSeule(porteur) && aLeRole(porteur, "CEO", "ADMINISTRATEUR", "RESPONSABLE_COMMERCIALE");
+}
+
+export function peutProgrammerFormation(porteur: PorteurRoles) {
+  return !estLectureSeule(porteur) && aLeRole(porteur, "CEO", "ADMINISTRATEUR", "ASSISTANTE_ADMINISTRATIVE", "RESPONSABLE_COMMERCIALE");
+}
+
+export function peutLiensDossier(porteur: PorteurRoles) {
+  return !estLectureSeule(porteur) && aLeRole(porteur, "CEO", "ADMINISTRATEUR", "RESPONSABLE_COMMERCIALE", "ASSISTANTE_ADMINISTRATIVE", "INFORMATICIEN_VISA", "COACH", "COACH_RP");
+}
+
+export function peutPointsCandidat(porteur: PorteurRoles) {
+  return !estLectureSeule(porteur) && aLeRole(porteur, "CEO", "ADMINISTRATEUR", "RESPONSABLE_COMMERCIALE", "ASSISTANTE_ADMINISTRATIVE");
+}
+
+export function peutEcoles(porteur: PorteurRoles) {
+  return !estLectureSeule(porteur) && aLeRole(porteur, "CEO", "ADMINISTRATEUR", "INFORMATICIEN_ECOLE", "INFORMATICIEN_FRANCE");
+}
+
+export function peutCandidatures(porteur: PorteurRoles, _restreindreCommercial = true) {
+  return peutEcoles(porteur);
 }
 
 export function voitDirection(porteur: PorteurRoles) {
@@ -166,9 +357,28 @@ export function voitEcoles(porteur: PorteurRoles) {
 }
 
 export function peutSupprimerClient(porteur: PorteurRoles) {
-  if (estLectureSeule(porteur)) return false;
-  if (aLeRole(porteur, "INFORMATICIEN_ECOLE", "INFORMATICIEN_FRANCE", "ASSISTANTE_ADMINISTRATIVE", "CEO")) return false;
-  return aLeRole(porteur, "ADMINISTRATEUR");
+  return !estLectureSeule(porteur) && aLeRole(porteur, "CEO", "ADMINISTRATEUR", "RESPONSABLE_COMMERCIALE");
+}
+
+export function peutSupprimerDossier(porteur: PorteurRoles) {
+  return !estLectureSeule(porteur) && aLeRole(porteur, "CEO", "ADMINISTRATEUR", "RESPONSABLE_COMMERCIALE");
+}
+
+export function peutSupprimerProspect(porteur: PorteurRoles) {
+  return !estLectureSeule(porteur) && aLeRole(porteur, "COMMERCIAL", "RESPONSABLE_COMMERCIALE", "ADMINISTRATEUR", "CEO");
+}
+
+export function voitTelephoneClient(porteur: PorteurRoles) {
+  return aLeRole(porteur, "RESPONSABLE_COMMERCIALE", "COMMERCIAL", "ASSISTANTE_ADMINISTRATIVE", "ADMINISTRATEUR", "CEO", "INFORMATICIEN_VISA");
+}
+
+export function peutDemanderPiece(porteur: PorteurRoles) {
+  if (estLectureSeule(porteur) || (typeof porteur !== "string" && porteur.role === "PARTENAIRE")) return false;
+  return aLeRole(porteur, "CEO", "ADMINISTRATEUR", "INFORMATICIEN_VISA", "INFORMATICIEN_ECOLE", "INFORMATICIEN_FRANCE");
+}
+
+export function peutRestaurer(porteur: PorteurRoles) {
+  return aLeRole(porteur, "CEO", "ADMINISTRATEUR_SYSTEME");
 }
 
 export function peutAttribuerClient(porteur: PorteurRoles) {
@@ -193,7 +403,15 @@ export function peutParametrer(porteur: PorteurRoles) {
 }
 
 export function peutRegles(porteur: PorteurRoles) {
-  return aLeRole(porteur, "CEO", "ADMINISTRATEUR_SYSTEME");
+  return aLeRole(porteur, "CEO", "ADMINISTRATEUR", "ADMINISTRATEUR_SYSTEME");
+}
+
+export function peutDevisProspect(porteur: PorteurRoles) {
+  return !estLectureSeule(porteur) && aLeRole(porteur, "CEO", "ADMINISTRATEUR", "RESPONSABLE_COMMERCIALE");
+}
+
+export function peutAcompteProspect(porteur: PorteurRoles) {
+  return !estLectureSeule(porteur) && aLeRole(porteur, "CEO", "ADMINISTRATEUR", "COMPTABLE");
 }
 
 export function peutDevis(porteur: PorteurRoles) {
@@ -209,15 +427,19 @@ export function peutAnnulerFacture(porteur: PorteurRoles) {
 }
 
 export function voitTraductions(porteur: PorteurRoles) {
-  return aLeRole(porteur, "TRADUCTEUR", "CEO", "ADMINISTRATEUR", "ASSISTANTE_ADMINISTRATIVE", "RESPONSABLE_COMMERCIALE");
+  return aLeRole(porteur, "TRADUCTEUR", "ASSISTANTE_ADMINISTRATIVE", "CEO", "ADMINISTRATEUR");
 }
 
 export function peutTraduire(porteur: PorteurRoles) {
   return !estLectureSeule(porteur) && aLeRole(porteur, "TRADUCTEUR", "CEO", "ADMINISTRATEUR");
 }
 
-function filtrerLiens(liens: Lien[], modules?: ModulesActifs) {
-  return liens.filter((lien) => lienAutorise(lien.href, modules));
+function filtrerLiens(liens: Lien[], modules?: ModulesActifs): Lien[] {
+  return liens.flatMap((lien) => {
+    const enfants = lien.enfants ? filtrerLiens(lien.enfants, modules) : undefined;
+    if (!lienAutorise(lien.href, modules)) return enfants ?? [];
+    return [{ ...lien, enfants: enfants?.length ? enfants : undefined }];
+  });
 }
 
 export function ongletsParametres(porteur: PorteurRoles, modules?: ModulesActifs): Lien[] {
@@ -239,18 +461,53 @@ export function ongletsParametres(porteur: PorteurRoles, modules?: ModulesActifs
   return filtrerLiens(onglets, modules);
 }
 
-export function peutCloturer(user: SessionUser, etape: { responsableId: string | null; roles: string }) {
+export function peutCloturer(user: SessionUser, etape: EtapeAcces) {
   if (estLectureSeule(user)) return false;
   if (aLeRole(user, "CEO", "ADMINISTRATEUR")) return true;
-  if (etape.responsableId === user.id) return true;
-  return chargeEtape(user, etape.roles);
+  // Les rôles de l'étape (dossier + modèle) ont toujours la main sur la clôture.
+  if (intervientSurEtape(user, etape)) return true;
+  const exclusifs = rolesClotureDeLEtape(etape);
+  if (exclusifs && chargeEtape(user, exclusifs)) return true;
+  return aLeRole(user, "RESPONSABLE_COMMERCIALE", "INFORMATICIEN_VISA");
 }
 
-export function peutPiece(user: SessionUser, etape: { responsableId: string | null; roles: string }) {
-  return peutCloturer(user, etape);
+export function peutRouvrir(user: SessionUser) {
+  return !estLectureSeule(user) && aLeRole(user, "CEO", "ADMINISTRATEUR", "RESPONSABLE_COMMERCIALE", "INFORMATICIEN_VISA");
 }
 
-export type Lien = { href: string; label: string; icone: string; sous?: boolean };
+export function peutPiece(user: SessionUser, etape: EtapeAcces) {
+  if (estLectureSeule(user) || user.role === "PARTENAIRE") return false;
+  // Aligné sur l'étape : plus de passe-droit global production / commerciale.
+  return intervientSurEtape(user, etape);
+}
+
+/** Consultation d'un dossier (URL) : direction, lecture globale, ou au moins une étape concernée. */
+export function peutConsulterDossier(
+  user: SessionUser,
+  etapes: EtapeAcces[],
+  options?: { lectureGlobale?: boolean; partenaireId?: string | null },
+) {
+  if (user.role === "PARTENAIRE") {
+    return Boolean(options?.partenaireId && user.partenaireId === options.partenaireId);
+  }
+  if (voitToutLeDossier(user) || options?.lectureGlobale) return true;
+  return etapes.some((etape) => intervientSurEtape(user, etape) || estDesigneSurEtape(user, etape));
+}
+
+/** Voir un fichier / une pièce rattachée à un dossier. */
+export function peutVoirPiece(
+  user: SessionUser,
+  etape: EtapeAcces | null | undefined,
+  etapesDossier: EtapeAcces[],
+  options?: { lectureGlobale?: boolean },
+) {
+  if (user.role === "PARTENAIRE") return false;
+  if (voitToutLeDossier(user) || options?.lectureGlobale) return true;
+  if (etape && (intervientSurEtape(user, etape) || estDesigneSurEtape(user, etape))) return true;
+  return etapesDossier.some((item) => intervientSurEtape(user, item) || estDesigneSurEtape(user, item));
+}
+
+export type Lien = { href: string; label: string; icone: string; sous?: boolean; enfants?: Lien[] };
 export type SectionNavigation = { titre: string; liens: Lien[] };
 
 export function peutCreerClient(porteur: PorteurRoles) {
@@ -268,7 +525,8 @@ export function actionsRapides(porteur: PorteurRoles, modules?: ModulesActifs, d
   if (oui("devis", peutDevis(porteur))) actions.push({ href: "/facturation?nouveau=devis", label: "Devis", icone: "devis" });
   if (oui("factures", peutFacturer(porteur))) actions.push({ href: "/facturation?vue=factures&nouveau=facture", label: "Facture", icone: "facture" });
   if (oui("caisse", peutEncaisser(porteur))) actions.push({ href: "/caisse", label: "Encaissement", icone: "caisse" });
-  if (oui("depenses", voitDepenses(porteur))) actions.push({ href: "/depenses?nouveau=1", label: "Dépense", icone: "depenses" });
+  if (voitDepenses(porteur) && oui("depenses", true)) actions.push({ href: "/depenses?nouveau=1", label: "Dépense", icone: "depenses" });
+  if (peutDemanderFonds(porteur) && oui("depenses", true)) actions.push({ href: "/depenses?vue=fonds", label: "Demande de fonds", icone: "depenses" });
   if (oui("conges", true)) actions.push({ href: "/conges?nouveau=1", label: "Demande d'absence", icone: "conges" });
   return filtrerLiens(actions, modules);
 }
@@ -279,48 +537,192 @@ export function navigation(porteur: PorteurRoles, modules?: ModulesActifs, droit
   if (principal === "PARTENAIRE") {
     const liens: Lien[] = [];
     if (oui("dossiers", true)) liens.push({ href: "/dossiers", label: "Mes clients", icone: "dossiers" });
-    if (oui("notifications", true)) liens.push({ href: "/notifications", label: "Notifications", icone: "sms" });
+    if (oui("social", true)) liens.push({ href: "/calendrier-tiktok", label: "Calendrier TikTok", icone: "calendrier" });
+    if (oui("calendrier", true)) liens.push({ href: "/calendrier", label: "Jours fériés", icone: "calendrier" });
     return [{ titre: "Espace partenaire", liens: filtrerLiens(liens, modules) }].filter((section) => section.liens.length > 0);
   }
 
-  const pilotage: Lien[] = [{ href: "/tableau-de-bord", label: "Tableau de bord", icone: "tableau" }];
-  if (oui("historique", peutHistorique(porteur))) pilotage.push({ href: "/historique", label: "Historique", icone: "historique" });
-  if (oui("rapports", voitRapports(porteur))) pilotage.push({ href: "/rapports", label: "Rapports", icone: "rapports" });
+  const rhEnfants: Lien[] = [];
+  if (oui("conges", true)) rhEnfants.push({ href: "/conges", label: "Congés et absences", icone: "conges" });
+  rhEnfants.push({ href: "/formations", label: "Formations", icone: "formations" });
+  if (oui("calendrier", true)) rhEnfants.push({ href: "/calendrier", label: "Jours fériés", icone: "calendrier" });
 
-  const commercial: Lien[] = [];
-  if (oui("prospects", peutProspects(porteur))) commercial.push({ href: "/prospects", label: "Prospects", icone: "prospects" });
-  if (oui("clients", true)) commercial.push({ href: "/clients", label: "Clients", icone: "clients" });
-  if (oui("clients", true) && voitArchives(porteur)) commercial.push({ href: "/clients?archives=1", label: "Archives", icone: "archives", sous: true });
-  if (oui("partenaires", voitPartenaires(porteur))) commercial.push({ href: "/partenaires", label: "Partenaires", icone: "partenaires" });
+  const clientsEnfants: Lien[] = [];
+  if (oui("prospects", peutProspects(porteur))) clientsEnfants.push({ href: "/prospects", label: "Prospects", icone: "prospects" });
+  if (voitObjectifs(porteur)) clientsEnfants.push({ href: "/objectifs", label: "Objectifs", icone: "objectifs" });
+  if (oui("clients", true)) clientsEnfants.push({ href: "/clients", label: "Clients", icone: "clients" });
+  if (oui("clients", true) && voitArchives(porteur)) clientsEnfants.push({ href: "/clients?archives=1", label: "Archives", icone: "archives" });
+  const commercialDabord = aLeRole(porteur, "COMMERCIAL", "RESPONSABLE_COMMERCIALE") && !aLeRole(porteur, "CEO", "ADMINISTRATEUR", "ADMINISTRATEUR_SYSTEME");
+  clientsEnfants.sort((a, b) => ordreDe(a.href, commercialDabord ? ["/prospects", "/objectifs", "/clients", "/clients?archives=1"] : ["/clients", "/prospects", "/objectifs", "/clients?archives=1"]) - ordreDe(b.href, commercialDabord ? ["/prospects", "/objectifs", "/clients", "/clients?archives=1"] : ["/clients", "/prospects", "/objectifs", "/clients?archives=1"]));
 
-  const operations: Lien[] = [];
-  if (oui("missions", true)) operations.push({ href: "/missions", label: "Mes missions", icone: "missions" });
-  if (oui("dossiers", true)) operations.push({ href: "/dossiers", label: "Dossiers", icone: "dossiers" });
-  if (oui("ecoles", true) && voitEcoles(porteur)) operations.push({ href: "/ecoles", label: "Écoles", icone: "ecoles" });
-  if (oui("traductions", voitTraductions(porteur))) operations.push({ href: "/traductions", label: "Traductions", icone: "traductions" });
+  const journalDepenses = voitDepenses(porteur) || estLectureSeule(porteur);
+  const financesEnfants: Lien[] = [];
+  if (oui("devis", peutDevis(porteur))) financesEnfants.push({ href: "/facturation", label: "Devis", icone: "devis" });
+  if (oui("factures", peutFacturer(porteur))) financesEnfants.push({ href: "/facturation?vue=factures", label: "Factures", icone: "facture" });
+  if (oui("caisse", peutEncaisser(porteur))) financesEnfants.push({ href: "/caisse", label: "Caisse", icone: "caisse" });
+  if (oui("creances", voitFinance(porteur))) financesEnfants.push({ href: "/creances", label: "Créances", icone: "creances" });
+  if (oui("comptabilite", voitCompta(porteur))) financesEnfants.push({ href: "/comptabilite", label: "Comptabilité", icone: "comptabilite" });
+  financesEnfants.sort((a, b) => ordreDe(a.href, ordreFinances(porteur)) - ordreDe(b.href, ordreFinances(porteur)));
 
-  const finance: Lien[] = [];
-  if (oui("devis", peutDevis(porteur))) finance.push({ href: "/facturation", label: "Devis", icone: "devis" });
-  if (oui("factures", peutFacturer(porteur))) finance.push({ href: "/facturation?vue=factures", label: "Factures", icone: "facture" });
-  if (oui("caisse", peutEncaisser(porteur))) finance.push({ href: "/caisse", label: "Caisse", icone: "caisse" });
-  if (oui("creances", voitFinance(porteur))) finance.push({ href: "/creances", label: "Créances", icone: "creances" });
-  if (oui("depenses", voitDepenses(porteur))) finance.push({ href: "/depenses", label: "Dépenses", icone: "depenses" });
-  if (oui("comptabilite", voitCompta(porteur))) finance.push({ href: "/comptabilite", label: "Comptabilité", icone: "comptabilite" });
+  const missionsEnfants: Lien[] = [];
+  if (oui("ecoles", true) && voitEcoles(porteur)) missionsEnfants.push({ href: "/ecoles", label: "Écoles", icone: "ecoles" });
+  if (voitLogements(porteur)) missionsEnfants.push({ href: "/logements", label: "Logements", icone: "logements" });
+  if (oui("traductions", voitTraductions(porteur))) missionsEnfants.push({ href: "/traductions", label: "Traductions", icone: "traductions" });
+  missionsEnfants.sort((a, b) => ordreDe(a.href, ordreMissions(porteur)) - ordreDe(b.href, ordreMissions(porteur)));
 
-  const ressources: Lien[] = [];
-  if (oui("messagerie", true)) ressources.push({ href: "/messages", label: "Messagerie", icone: "messages" });
-  if (oui("conges", true)) ressources.push({ href: "/conges", label: "Congés et absences", icone: "conges" });
-  if (oui("inventaire", peutInventaire(porteur))) ressources.push({ href: "/inventaire", label: "Inventaire", icone: "inventaire" });
-  if (oui("notifications", true)) ressources.push({ href: "/notifications", label: "SMS et alertes", icone: "sms" });
+  const rapportsEnfants: Lien[] = [];
+  if (oui("rapports", voitRapports(porteur))) rapportsEnfants.push({ href: "/rapports", label: "Rapports", icone: "rapports" });
+  if (oui("historique", peutHistorique(porteur))) rapportsEnfants.push({ href: "/historique", label: "Historique", icone: "historique" });
 
-  const administration: Lien[] = ongletsParametres(porteur, modules).length > 0 ? [{ href: "/parametres", label: "Paramètres", icone: "parametres" }] : [];
+  const adminEnfants: Lien[] = [];
+  if (oui("inventaire", peutInventaire(porteur))) adminEnfants.push({ href: "/inventaire", label: "Inventaire", icone: "inventaire" });
 
-  return [
-    { titre: "Pilotage", liens: filtrerLiens(pilotage, modules) },
-    { titre: "Commercial", liens: filtrerLiens(commercial, modules) },
-    { titre: "Opérations", liens: filtrerLiens(operations, modules) },
-    { titre: "Finance", liens: filtrerLiens(finance, modules) },
-    { titre: "Ressources", liens: filtrerLiens(ressources, modules) },
-    { titre: "Administration", liens: administration },
-  ].filter((section) => section.liens.length > 0);
+  const liens: Lien[] = [{ href: "/tableau-de-bord", label: "Tableau de bord", icone: "tableau" }];
+  if (oui("rh", peutVoirRh(porteur) || peutEcrireObservation(porteur))) {
+    liens.push({ href: "/rh", label: "Ressources humaines", icone: "rh", enfants: rhEnfants });
+  } else if (rhEnfants.length) {
+    liens.push(...rhEnfants);
+  }
+  if (clientsEnfants.length) {
+    const parentClients = clientsEnfants.find((lien) => lien.href === "/clients") ?? clientsEnfants[0];
+    liens.push({ href: parentClients.href, label: "Clients et prospects", icone: "clients", enfants: clientsEnfants.filter((lien) => lien.href !== parentClients.href) });
+  }
+  if (oui("partenaires", voitPartenaires(porteur))) {
+    liens.push({
+      href: "/partenaires",
+      label: "Partenaires",
+      icone: "partenaires",
+      enfants: [
+        { href: "/partenaires#apporteurs", label: "Apporteurs d'affaires", icone: "prospects" },
+        { href: "/partenaires#agences", label: "Agences de relais et écoles", icone: "ecoles" },
+      ],
+    });
+  }
+  if (journalDepenses && oui("depenses", true)) liens.push({ href: "/depenses", label: "Dépenses", icone: "depenses" });
+  if (voitFonds(porteur) && oui("depenses", true)) liens.push({ href: "/depenses?vue=fonds", label: "Demandes de fonds", icone: "depenses" });
+  if (financesEnfants.length === 1) liens.push(financesEnfants[0]);
+  else if (financesEnfants.length) {
+    const premier = financesEnfants[0];
+    liens.push({
+      href: premier.href,
+      label: "Finances",
+      icone: "comptabilite",
+      enfants: financesEnfants.filter((lien) => lien.href !== premier.href),
+    });
+  }
+  if (oui("dossiers", true)) {
+    liens.push({ href: "/dossiers", label: voitTousLesDossiers(porteur) ? "Suivi des dossiers" : "Dossiers", icone: "dossiers" });
+    liens.push({ href: "/documents", label: "Documents", icone: "documents" });
+    liens.push({ href: "/courriers", label: "Courriers", icone: "email" });
+  }
+  if (oui("missions", true) || missionsEnfants.length) {
+    liens.push({ href: "/missions", label: "Missions et projets", icone: "missions", enfants: missionsEnfants.length ? missionsEnfants : undefined });
+  }
+  if (oui("social", voitPlanSocial(porteur))) {
+    liens.push({ href: "/social", label: "Social media", icone: "social" });
+  }
+  if (oui("social", true)) liens.push({ href: "/calendrier-tiktok", label: "Calendrier TikTok", icone: "calendrier" });
+  if (oui("depannage", true)) liens.push({ href: "/depannage", label: "Dépannage", icone: "depannage" });
+  if (oui("reunions", true)) liens.push({ href: "/reunions", label: "Réunions et activités", icone: "reunion" });
+  if (rapportsEnfants.length) liens.push({ href: rapportsEnfants[0].href, label: "Rapports et statistiques", icone: "rapports", enfants: rapportsEnfants });
+  if (adminEnfants.length === 1) liens.push(adminEnfants[0]);
+  else if (adminEnfants.length) liens.push({ href: adminEnfants[0].href, label: "Administration", icone: "equipe", enfants: adminEnfants });
+  if (ongletsParametres(porteur, modules).length > 0) liens.push({ href: "/parametres", label: "Paramètres", icone: "parametres" });
+
+  const ordonnes = ordonnerMenu(filtrerLiens(liens, modules), porteur);
+  const groupeDe = (lien: Lien): string => {
+    const cle = cleMenu(lien);
+    if (cle === "tableau" || cle === "missions") return "Principal";
+    if (cle === "clients" || cle === "dossiers" || cle === "documents" || cle === "courriers" || cle === "partenaires") return "Commercial & Dossiers";
+    if (cle === "finances" || cle === "depenses" || cle === "fonds") return "Finances";
+    if (cle === "rh" || cle === "reunions" || cle === "social" || cle === "tiktok" || cle === "depannage") return "Équipe & Vie interne";
+    return "Pilotage & Administration";
+  };
+  const ordreGroupes = ["Principal", "Commercial & Dossiers", "Finances", "Équipe & Vie interne", "Pilotage & Administration"];
+  return ordreGroupes
+    .map((titre) => ({ titre, liens: ordonnes.filter((l) => groupeDe(l) === titre) }))
+    .filter((section) => section.liens.length > 0);
+}
+
+function ordreDe(href: string, ordre: string[]) {
+  const index = ordre.indexOf(href);
+  return index === -1 ? ordre.length : index;
+}
+
+function ordreFinances(porteur: PorteurRoles) {
+  if (aLeRole(porteur, "COMPTABLE", "CEO", "ADMINISTRATEUR", "ADMINISTRATEUR_SYSTEME")) {
+    return ["/caisse", "/comptabilite", "/creances", "/facturation?vue=factures", "/facturation"];
+  }
+  return ["/facturation", "/facturation?vue=factures", "/caisse", "/creances", "/comptabilite"];
+}
+
+function ordreMissions(porteur: PorteurRoles) {
+  if (aLeRole(porteur, "INFORMATICIEN_ECOLE")) return ["/ecoles", "/dossiers", "/logements", "/traductions"];
+  if (aLeRole(porteur, "TRADUCTEUR")) return ["/traductions", "/dossiers", "/ecoles", "/logements"];
+  return ["/dossiers", "/ecoles", "/logements", "/traductions"];
+}
+
+function cleMenu(lien: Lien) {
+  if (lien.href.startsWith("/tableau-de-bord")) return "tableau";
+  if (lien.href === "/depenses") return "depenses";
+  if (lien.href.startsWith("/depenses")) return "fonds";
+  if (lien.href.startsWith("/inventaire")) return "inventaire";
+  if (lien.href.startsWith("/calendrier-tiktok") || lien.href.includes("vue=tiktok")) return "tiktok";
+  if (lien.href.startsWith("/rh") || lien.href.startsWith("/conges") || lien.href.startsWith("/formations") || lien.href.startsWith("/calendrier")) return "rh";
+  if (lien.label === "Clients et prospects" || lien.href.startsWith("/clients") || lien.href.startsWith("/prospects") || lien.href.startsWith("/objectifs")) return "clients";
+  if (lien.href.startsWith("/partenaires")) return "partenaires";
+  if (lien.label === "Finances" || lien.href.startsWith("/facturation") || lien.href.startsWith("/caisse") || lien.href.startsWith("/creances") || lien.href.startsWith("/comptabilite")) return "finances";
+  if (lien.href === "/dossiers" || lien.href.startsWith("/dossiers/")) return "dossiers";
+  if (lien.href.startsWith("/documents")) return "documents";
+  if (lien.href.startsWith("/courriers")) return "courriers";
+  if (lien.href.startsWith("/missions") || lien.label === "Missions et projets") return "missions";
+  if (lien.href.includes("vue=tiktok")) return "tiktok";
+  if (lien.href.startsWith("/social")) return "social";
+  if (lien.href.startsWith("/depannage")) return "depannage";
+  if (lien.href.startsWith("/reunions")) return "reunions";
+  if (lien.href.startsWith("/messages")) return "messages";
+  if (lien.href.startsWith("/notifications")) return "notifications";
+  if (lien.href.startsWith("/rapports") || lien.href.startsWith("/historique") || lien.label.startsWith("Rapports")) return "rapports";
+  if (lien.href.startsWith("/parametres")) return "parametres";
+  return "autre";
+}
+
+function ordreMenu(porteur: PorteurRoles) {
+  if (aLeRole(porteur, "CEO", "ADMINISTRATEUR", "ADMINISTRATEUR_SYSTEME")) {
+    return ["tableau", "rh", "clients", "dossiers", "documents", "courriers", "depenses", "fonds", "finances", "missions", "partenaires", "rapports", "messages", "notifications", "social", "tiktok", "depannage", "reunions", "inventaire", "parametres"];
+  }
+  if (aLeRole(porteur, "COMPTABLE")) {
+    return ["tableau", "depenses", "fonds", "finances", "rapports", "clients", "dossiers", "documents", "courriers", "partenaires", "messages", "notifications", "rh", "missions", "reunions", "parametres"];
+  }
+  if (aLeRole(porteur, "COMMUNITY_MANAGER", "MOYENS_GENERAUX")) {
+    return ["tableau", "social", "tiktok", "depannage", "fonds", "depenses", "inventaire", "missions", "dossiers", "documents", "courriers", "messages", "notifications", "rh", "reunions", "clients"];
+  }
+  if (aLeRole(porteur, "RESPONSABLE_COMMERCIALE")) {
+    return ["tableau", "clients", "dossiers", "documents", "courriers", "missions", "finances", "partenaires", "messages", "notifications", "rh", "rapports", "social", "tiktok", "reunions", "parametres"];
+  }
+  if (aLeRole(porteur, "COMMERCIAL")) {
+    return ["tableau", "clients", "dossiers", "documents", "courriers", "missions", "finances", "messages", "notifications", "rh", "social", "tiktok", "reunions"];
+  }
+  if (aLeRole(porteur, "ASSISTANTE_ADMINISTRATIVE")) {
+    return ["tableau", "dossiers", "documents", "courriers", "missions", "clients", "messages", "notifications", "rh", "finances", "reunions", "rapports"];
+  }
+  if (aLeRole(porteur, "INFORMATICIEN_ECOLE")) {
+    return ["tableau", "missions", "dossiers", "documents", "courriers", "messages", "notifications", "rh", "clients", "reunions"];
+  }
+  if (aLeRole(porteur, "TRADUCTEUR")) {
+    return ["tableau", "missions", "documents", "courriers", "dossiers", "messages", "notifications", "rh", "reunions"];
+  }
+  if (aLeRole(porteur, "COACH", "COACH_RP")) {
+    return ["tableau", "dossiers", "documents", "courriers", "missions", "messages", "notifications", "rh", "reunions", "clients"];
+  }
+  return ["tableau", "dossiers", "documents", "courriers", "missions", "messages", "notifications", "rh", "clients", "finances", "reunions", "depenses", "fonds"];
+}
+
+function ordonnerMenu(liens: Lien[], porteur: PorteurRoles) {
+  const ordre = ordreMenu(porteur);
+  const rang = (lien: Lien) => {
+    const index = ordre.indexOf(cleMenu(lien));
+    return index === -1 ? ordre.length : index;
+  };
+  return [...liens].sort((a, b) => rang(a) - rang(b));
 }

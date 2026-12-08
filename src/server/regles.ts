@@ -62,6 +62,12 @@ export const REGLES = [
     description: "Une fiche client doit avoir une adresse e-mail, pour recevoir le suivi de procédure.",
     defaut: false,
   },
+  {
+    id: "etapesVisiblesLecture",
+    label: "Voir toutes les étapes (lecture seule)",
+    description: "Tout le monde peut consulter les étapes d'un dossier même sans en être chargé. Seuls les profils de l'étape peuvent encore cocher, joindre ou clôturer.",
+    defaut: false,
+  },
 ] as const;
 
 export type RegleId = (typeof REGLES)[number]["id"];
