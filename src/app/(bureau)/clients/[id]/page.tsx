@@ -138,6 +138,9 @@ export default async function ClientPage({ params }: { params: Promise<{ id: str
                         ))}
                       </select>
                     </Champ>
+                    <Champ label="Commentaire" aide="Facultatif. Visible ensuite sur le dossier.">
+                      <textarea className="champ" name="commentaire" rows={3} placeholder="Observation ou information complémentaire" />
+                    </Champ>
                   </Formulaire>
                 </Tiroir>
               ) : null}

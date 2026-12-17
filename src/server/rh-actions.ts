@@ -265,6 +265,15 @@ export async function ajouterSanction(_etat: EtatAction, formData: FormData): Pr
   return null;
 }
 
+export async function supprimerPointage(formData: FormData) {
+  const user = await requireUser();
+  if (estLectureSeule(user) || !peutGererRh(user)) return;
+  const id = String(formData.get("pointageId") ?? "");
+  if (!id) return;
+  await prisma.pointage.deleteMany({ where: { id } });
+  rafraichirRh();
+}
+
 export async function retirerSanction(formData: FormData) {
   const user = await requireUser();
   if (estLectureSeule(user) || !peutGererRh(user)) return;

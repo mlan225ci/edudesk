@@ -185,7 +185,7 @@ function tachesOuvertes(
     deleguesIds?: string | null;
     roles: string;
     etapeModele?: { roles?: string | null; rolesCloture?: string | null } | null;
-    taches: { id: string; libelle: string; faite: boolean; obligatoire: boolean }[];
+    taches: { id: string; libelle: string; faite: boolean; obligatoire: boolean; assigneIds?: string | null }[];
     pieces: { id: string; libelle: string; recue: boolean; obligatoire: boolean }[];
     dossier: { id: string; reference: string; client: { prenom: string; nom: string }; procedure: { destination: string } };
   },
@@ -200,11 +200,10 @@ function tachesOuvertes(
     destination: etape.dossier.procedure.destination,
     client: etape.dossier.client,
   };
-  const peutTaches = peutManipulerTache(user, etape);
   const ouvertes = [
-    ...(peutTaches
-      ? etape.taches.filter((tache) => !tache.faite).map((tache) => ({ ...base, id: tache.id, libelle: tache.libelle }))
-      : []),
+    ...etape.taches
+      .filter((tache) => !tache.faite && peutManipulerTache(user, etape, tache))
+      .map((tache) => ({ ...base, id: tache.id, libelle: tache.libelle })),
     ...(peutPiece(user, etape)
       ? etape.pieces.filter((piece) => piece.obligatoire && !piece.recue).map((piece) => ({ ...base, id: piece.id, libelle: piece.libelle }))
       : []),

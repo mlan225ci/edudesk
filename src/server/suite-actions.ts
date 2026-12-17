@@ -5,6 +5,7 @@ import path from "node:path";
 import { redirect } from "next/navigation";
 import { revalidatePath } from "next/cache";
 import { prisma } from "@/lib/db";
+import { normaliserUrlLien } from "@/lib/liens";
 import { compterSegments, nomComplet } from "@/lib/format";
 import { RESEAUX_SOCIAUX } from "@/lib/social";
 import type { EtatAction } from "@/server/actions";
@@ -16,6 +17,7 @@ import {
   estLectureSeule,
   filtreParRoles,
   intervientSurEtape,
+  peutSaisirPriseDeVue,
   peutAgirPartieProcedure,
   peutEcrireSocial,
   peutFixerObjectifs,
@@ -111,23 +113,49 @@ export async function enregistrerLien(_etat: EtatAction, formData: FormData): Pr
   }
   const connu = lienDemande(dossier.procedure.code, code);
   if (!connu) return { error: "Ce lien n'est pas demandé dans cette procédure." };
-  const url = String(formData.get("url") ?? "").trim();
-  if (url && !/^https?:\/\//i.test(url)) return { error: "Le lien doit commencer par http:// ou https://." };
+  const saisie = normaliserUrlLien(String(formData.get("url") ?? ""));
+  if ("error" in saisie) return { error: saisie.error };
+  const url = saisie.url;
+  const lienId = String(formData.get("lienId") ?? "");
+  const libelle = code === "AUTRE" ? String(formData.get("libelle") ?? "").trim().slice(0, 80) : null;
+  if (code === "AUTRE" && url && !libelle) return { error: "Indiquez le type de ce lien." };
   if (!url) {
-    await prisma.lienEcheance.deleteMany({ where: { dossierId, code } });
+    if (lienId) await prisma.lienEcheance.deleteMany({ where: { id: lienId, dossierId } });
     rafraichir();
     return null;
   }
   const saisi = jourSaisi(formData.get("echeanceLe"));
   const echeance = saisi ?? (connu.mois ? new Date(Date.now() + connu.mois * 30 * 864e5) : null);
   if (!echeance) return { error: "Indiquez la date de fin de validité." };
-  await prisma.lienEcheance.upsert({
-    where: { dossierId_code: { dossierId, code } },
-    create: { dossierId, code, url, echeanceLe: echeance },
-    update: { url, echeanceLe: echeance, alerteEnvoyee: false },
-  });
+  try {
+    if (lienId) {
+      const existant = await prisma.lienEcheance.findFirst({ where: { id: lienId, dossierId } });
+      if (!existant) return { error: "Lien introuvable." };
+      await prisma.lienEcheance.update({
+        where: { id: existant.id },
+        data: { code, libelle, url, echeanceLe: echeance, alerteEnvoyee: false },
+      });
+    } else {
+      await prisma.lienEcheance.create({ data: { dossierId, code, libelle, url, echeanceLe: echeance } });
+    }
+  } catch {
+    return { error: "Le lien n'a pas pu être enregistré. Vérifiez l'adresse et réessayez." };
+  }
   rafraichir();
   return null;
+}
+
+export async function supprimerLien(formData: FormData) {
+  const user = await requireUser();
+  const id = String(formData.get("lienId") ?? "");
+  const lien = await prisma.lienEcheance.findUnique({
+    where: { id },
+    include: { dossier: { select: { etapes: { select: { roles: true, responsableId: true, deleguesIds: true } } } } },
+  });
+  if (!lien) return;
+  if (!peutLiensDossier(user) && !peutAgirPartieProcedure(user, lien.dossier.etapes)) return;
+  await prisma.lienEcheance.delete({ where: { id: lien.id } });
+  rafraichir();
 }
 
 export async function enregistrerEcoleAdmission(_etat: EtatAction, formData: FormData): Promise<EtatAction> {
@@ -200,9 +228,9 @@ export async function enregistrerVideoLien(_etat: EtatAction, formData: FormData
   const videoLien = String(formData.get("videoLien") ?? "").trim();
   const etape = await chargerEtapePourAcces(String(formData.get("etapeId") ?? ""));
   if (!etape) return { error: "Étape introuvable." };
-  if (!intervientSurEtape(user, etape) && !aLeRole(user, "COMMUNITY_MANAGER", "RESPONSABLE_COMMERCIALE", "ASSISTANTE_ADMINISTRATIVE")) {
-    return { error: "Seuls les rôles de cette étape (ou le social media) déposent le lien vidéo." };
-  }
+  if (!peutSaisirPriseDeVue(user)) return { error: "Seul le social manager enregistre les prises de vue." };
+  if (videoLien.length > 8000) return { error: "Ce lien vidéo est trop long." };
+  if (videoLien && !/^https?:\/\//i.test(videoLien)) return { error: "Le lien vidéo doit commencer par http:// ou https://." };
   await prisma.dossierEtape.update({
     where: { id: etape.id },
     data: {
@@ -301,6 +329,7 @@ export async function enregistrerLogement(_etat: EtatAction, formData: FormData)
     loyerXof: entier(formData.get("loyerXof")),
     contactNom: String(formData.get("contactNom") ?? "").trim() || null,
     telephone: String(formData.get("telephone") ?? "").trim() || null,
+    siteWeb: String(formData.get("siteWeb") ?? "").trim() || null,
     notes: String(formData.get("notes") ?? "").trim() || null,
   };
   const id = String(formData.get("id") ?? "");

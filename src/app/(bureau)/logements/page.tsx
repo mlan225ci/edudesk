@@ -11,6 +11,17 @@ import { requireUser } from "@/server/session";
 
 export const metadata = { title: "Logements" };
 
+function texteAvecLiens(texte: string) {
+  const morceaux = texte.split(/(https?:\/\/[^\s]+)/g);
+  return morceaux.map((morceau, index) =>
+    /^https?:\/\//.test(morceau) ? (
+      <a key={index} className="text-desk hover:underline" href={morceau} target="_blank" rel="noreferrer">{morceau}</a>
+    ) : (
+      <span key={index}>{morceau}</span>
+    ),
+  );
+}
+
 export default async function LogementsPage() {
   const user = await requireUser();
   if (!voitLogements(user)) redirect("/tableau-de-bord");
@@ -33,6 +44,7 @@ export default async function LogementsPage() {
               <Champ label="Loyer (F CFA)"><input className="champ" name="loyerXof" inputMode="numeric" /></Champ>
               <Champ label="Contact"><input className="champ" name="contactNom" /></Champ>
               <Champ label="Téléphone"><input className="champ" name="telephone" /></Champ>
+              <Champ label="Lien du site"><input className="champ" name="siteWeb" placeholder="https://" /></Champ>
               <Champ label="Notes"><textarea className="champ" name="notes" /></Champ>
             </Formulaire>
           </Tiroir>
@@ -49,7 +61,12 @@ export default async function LogementsPage() {
                 </div>
                 {logement.loyerXof ? <Badge ton="edu">{xof(logement.loyerXof)}</Badge> : null}
               </div>
-              {logement.notes ? <p className="text-sm text-ink/70">{logement.notes}</p> : null}
+              {logement.siteWeb ? (
+                <a className="truncate text-sm text-desk hover:underline" href={logement.siteWeb.startsWith("http") ? logement.siteWeb : `https://${logement.siteWeb}`} target="_blank" rel="noreferrer">
+                  {logement.siteWeb}
+                </a>
+              ) : null}
+              {logement.notes ? <p className="text-sm text-ink/70 whitespace-pre-wrap">{texteAvecLiens(logement.notes)}</p> : null}
               {retire ? (
                 <FormAction action={retirerLogement} succes="Logement retiré" confirmer={`Retirer « ${logement.nom} » du référentiel ?`}>
                   <input type="hidden" name="id" value={logement.id} />

@@ -110,6 +110,7 @@ enum AcompteExige {
   BASSIN
   INVITATION
   PASSEPORT
+  AUTRE
 }
 
 enum CategorieDepense {
@@ -318,6 +319,7 @@ model Procedure {
   destination   String
   version       Int           @default(1)
   actif         Boolean       @default(true)
+  pilotageIds   String?
   commissionXof Int           @default(0)
   tarifXof      Int           @default(0)
   ecoles        Boolean       @default(false)
@@ -336,8 +338,13 @@ model EtapeModele {
   roles        String
   rolesCloture String?
   acompte      AcompteExige   @default(AUCUN)
+  acompteLibelle String?
   jalon        String?
   choixEcole   Boolean        @default(false)
+  videoDemandee Boolean       @default(false)
+  videoObligatoire Boolean    @default(false)
+  videoTitre   String?
+  tachesVisiblesATous Boolean @default(true)
   taches         TacheModele[]
   pieces         PieceModele[]
   issues         IssueModele[]
@@ -384,6 +391,7 @@ model Dossier {
   statut                 StatutDossier
   ouvertLe               DateTime       @default(now())
   observation            String?
+  commentaire            String?
   dossierOrigineId       String?
   alerteSansResponsable  Boolean        @default(false)
   montantConvenu         Int?
@@ -478,8 +486,16 @@ model DossierEtape {
   roles          String
   rolesCloture   String?
   acompte        AcompteExige   @default(AUCUN)
+  acompteLibelle String?
   jalon          String?
   choixEcole     Boolean        @default(false)
+  videoDemandee  Boolean        @default(false)
+  videoObligatoire Boolean     @default(false)
+  videoTitre     String?
+  tachesVisiblesATous Boolean  @default(true)
+  videoType      String?
+  videoTypeLibelle String?
+  clotureIds     String?
   delaiHeures    Int?
   statut         StatutEtape
   debutLe        DateTime?
@@ -525,6 +541,7 @@ model TacheDossier {
   faite          Boolean      @default(false)
   faiteLe        DateTime?
   faiteParId     String?
+  assigneIds     String?
 }
 
 model PieceDossier {
@@ -1062,11 +1079,12 @@ model LienEcheance {
   dossierId     String
   dossier       Dossier  @relation(fields: [dossierId], references: [id], onDelete: Cascade)
   code          String
+  libelle       String?
   url           String
   echeanceLe    DateTime
   alerteEnvoyee Boolean  @default(false)
 
-  @@unique([dossierId, code])
+  @@index([dossierId, code])
   @@index([echeanceLe])
 }
 
@@ -1078,6 +1096,7 @@ model Logement {
   loyerXof   Int?
   contactNom String?
   telephone  String?
+  siteWeb    String?
   notes      String?
   actif      Boolean  @default(true)
   creeLe     DateTime @default(now())

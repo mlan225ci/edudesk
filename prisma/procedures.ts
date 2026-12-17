@@ -594,8 +594,9 @@ export const PROCEDURES: ProcedureDef[] = [
       {
         titre: "Tirage du bassin",
         delaiHeures: 720,
-        roles: ["INFORMATICIEN_VISA", "ASSISTANTE_ADMINISTRATIVE"],
-        rolesCloture: ["INFORMATICIEN_VISA", "ASSISTANTE_ADMINISTRATIVE"],
+        roles: ["INFORMATICIEN_VISA", "ASSISTANTE_ADMINISTRATIVE", "RESPONSABLE_COMMERCIALE"],
+        rolesCloture: ["INFORMATICIEN_VISA", "ASSISTANTE_ADMINISTRATIVE", "RESPONSABLE_COMMERCIALE"],
+        acompte: "FRAIS",
         jalon: "DECISION",
         taches: [
           t("Surveiller le bassin"),

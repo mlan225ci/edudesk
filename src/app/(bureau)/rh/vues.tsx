@@ -16,6 +16,7 @@ import {
   retirerPoste,
   retirerReunion,
   retirerSanction,
+  supprimerPointage,
 } from "@/server/rh-actions";
 import {
   HEURE_LIMITE,
@@ -50,7 +51,7 @@ export type Collaborateur = {
   poste: { id: string; libelle: string; embaucheLe: Date | null; contratFinLe: Date | null; contratPdfNom?: string | null; userId: string | null } | null;
 };
 
-type PointageLigne = { userId: string; jour: Date; arrivee: string | null; pauseDebut?: string | null; pauseFin?: string | null; depart: string | null; motif?: string | null };
+type PointageLigne = { id?: string; userId: string; jour: Date; arrivee: string | null; pauseDebut?: string | null; pauseFin?: string | null; depart: string | null; motif?: string | null };
 
 function HeuresJour({ ligne, reglages }: { ligne?: PointageLigne; reglages: ReglagesRh }) {
   return (
@@ -424,7 +425,8 @@ export function FichePresence({
                   <th>Arrivée</th>
                   <th>Départ</th>
                   <th>Situation</th>
-                  <th className="!pr-5">Motif</th>
+                  <th>Motif</th>
+                  <th className="!pr-5" />
                 </tr>
               </thead>
               <tbody>
@@ -436,7 +438,15 @@ export function FichePresence({
                     <td className={item.situation === "Non pointé" || item.situation === "Retard" ? "font-semibold text-cap" : item.situation === "À l'heure" ? "font-semibold text-vert" : "text-ink/70"}>
                       {item.fete ? `Férié · ${item.fete}` : item.situation}
                     </td>
-                    <td className="!pr-5 text-ink/60">{item.ligne?.motif || item.absence?.motif || "—"}</td>
+                    <td className="text-ink/60">{item.ligne?.motif || item.absence?.motif || "—"}</td>
+                    <td className="!pr-5">
+                      {item.ligne?.id ? (
+                        <FormAction action={supprimerPointage} succes="Ligne supprimée" confirmer={`Supprimer le pointage du ${libelleJour(item.jour)} ? Les autres jours ne sont pas touchés.`}>
+                          <input type="hidden" name="pointageId" value={item.ligne.id} />
+                          <button type="submit" className="bouton-fantome px-2 text-cap" title="Supprimer cette ligne"><Trash2 size={14} /></button>
+                        </FormAction>
+                      ) : null}
+                    </td>
                   </tr>
                 ))}
               </tbody>

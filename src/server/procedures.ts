@@ -6,13 +6,13 @@ import type { AcompteExige, EffetIssue, Prisma } from "@prisma/client";
 import { prisma } from "@/lib/db";
 import { ROLES } from "@/lib/labels";
 import { propagerEtapeModeleAuxDossiers } from "@/server/etape-acces";
-import { peutParametrer } from "@/server/permissions";
+import { aLeRole, peutParametrer } from "@/server/permissions";
 import { requireUser } from "@/server/session";
 import type { EtatAction } from "@/server/actions";
 
 type Tx = Prisma.TransactionClient;
 
-const ACOMPTES: AcompteExige[] = ["AUCUN", "DOSSIER", "SCOLARITE", "FRAIS", "BASSIN", "INVITATION", "PASSEPORT"];
+const ACOMPTES: AcompteExige[] = ["AUCUN", "DOSSIER", "SCOLARITE", "FRAIS", "BASSIN", "INVITATION", "PASSEPORT", "AUTRE"];
 const JALONS = ["", "CONTRAT", "DECISION", "DEPART"];
 const EFFETS: EffetIssue[] = ["SUITE", "BOUCLE", "RELANCE"];
 
@@ -210,6 +210,28 @@ export async function modifierProcedure(_etat: EtatAction, formData: FormData): 
   return null;
 }
 
+/** Le directeur désigne, une fois par procédure, qui peut utiliser le pilotage sur tous ses dossiers. */
+export async function definirPilotageProcedure(formData: FormData) {
+  const user = await requireUser();
+  if (!aLeRole(user, "CEO")) return { error: "Seul le directeur configure le pilotage des étapes." };
+  const id = texte(formData, "procedureId");
+  const procedure = await prisma.procedure.findUnique({ where: { id }, select: { id: true, nom: true } });
+  if (!procedure) return { error: "Procédure introuvable." };
+  const ids = [...new Set(formData.getAll("pilotageId").map((valeur) => String(valeur).trim()).filter(Boolean))];
+  const comptes = ids.length
+    ? await prisma.user.findMany({ where: { id: { in: ids }, actif: true, NOT: { role: "PARTENAIRE" } }, select: { id: true } })
+    : [];
+  if (comptes.length !== ids.length) return { error: "Choisissez des utilisateurs actifs de l'équipe." };
+  await prisma.procedure.update({
+    where: { id },
+    data: { pilotageIds: ids.length ? ids.join(",") : null },
+  });
+  await prisma.audit.create({
+    data: { userId: user.id, action: "PROCEDURE", entite: "Procedure", entiteId: id, detail: `Pilotage de ${procedure.nom}` },
+  });
+  rafraichir();
+}
+
 export async function publierProcedure(_etat: EtatAction, formData: FormData): Promise<EtatAction> {
   const user = await autoriser();
   const procedure = await prisma.procedure.findUnique({
@@ -264,8 +286,18 @@ export async function modifierEtapeModele(_etat: EtatAction, formData: FormData)
   if (jalon === "CONTRAT" && acompte === "AUCUN") acompte = "DOSSIER";
 
   const rolesTexte = choisis.join(",");
-  // Clôture = exactement les rôles cochés (un rôle retiré perd aussi le droit de clôturer).
-  const rolesCloture = rolesTexte;
+  const closChoisis = formData
+    .getAll("rolesCloture")
+    .map(String)
+    .filter((role) => role !== "PARTENAIRE" && ROLES.some((item) => item.value === role));
+  const rolesCloture = (closChoisis.length ? closChoisis : choisis).join(",");
+  const acompteLibelle = acompte === "AUTRE" ? texte(formData, "acompteLibelle").slice(0, 120) : null;
+  if (acompte === "AUTRE" && !acompteLibelle) return { error: "Indiquez l'intitulé du paiement personnalisé." };
+  const videoDemandee = formData.get("videoDemandee") === "on";
+  const videoObligatoire = videoDemandee && formData.get("videoObligatoire") === "on";
+  const videoTitre = videoDemandee ? texte(formData, "videoTitre").slice(0, 160) : etape.videoTitre;
+  if (videoDemandee && !videoTitre) return { error: "Indiquez le titre de la vidéo demandée à cette étape." };
+  const tachesVisiblesATous = formData.get("tachesVisiblesATous") === "on";
 
   await prisma.$transaction(async (tx) => {
     if (jalon === "CONTRAT") {
@@ -279,8 +311,13 @@ export async function modifierEtapeModele(_etat: EtatAction, formData: FormData)
         roles: rolesTexte,
         rolesCloture,
         acompte,
+        acompteLibelle,
         jalon: jalon || null,
         choixEcole,
+        videoDemandee,
+        videoObligatoire,
+        videoTitre,
+        tachesVisiblesATous,
       },
     });
     if (choixEcole) await tx.procedure.update({ where: { id: etape.procedureId }, data: { ecoles: true } });
@@ -295,8 +332,13 @@ export async function modifierEtapeModele(_etat: EtatAction, formData: FormData)
       rolesCloture,
       delaiHeures: delaiSaisi.valeur,
       acompte,
+      acompteLibelle,
       jalon: jalon || null,
       choixEcole,
+      videoDemandee,
+      videoObligatoire,
+      videoTitre,
+      tachesVisiblesATous,
       titre: titre !== etape.titre ? titre : undefined,
     });
 

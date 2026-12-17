@@ -28,9 +28,7 @@ export async function chargerEtapePourAcces(etapeId: string) {
   }
 
   if (modele) {
-    const rolesCloture = modele.rolesCloture
-      ? Array.from(new Set([...modele.rolesCloture.split(","), ...modele.roles.split(",")].filter(Boolean))).join(",")
-      : modele.roles;
+    const rolesCloture = modele.rolesCloture?.trim() ? modele.rolesCloture : modele.roles;
     // Toujours aligner la copie dossier sur le modèle (ajout ET retrait de rôles).
     if (etape.roles !== modele.roles || etape.etapeModeleId !== modele.id || etape.rolesCloture !== rolesCloture) {
       await prisma.dossierEtape.update({
@@ -63,8 +61,13 @@ export async function propagerEtapeModeleAuxDossiers(input: {
   rolesCloture: string | null;
   delaiHeures: number | null;
   acompte: AcompteExige;
+  acompteLibelle?: string | null;
   jalon: string | null;
   choixEcole: boolean;
+  videoDemandee?: boolean;
+  videoObligatoire?: boolean;
+  videoTitre?: string | null;
+  tachesVisiblesATous?: boolean;
   titre?: string;
   tx?: Db;
 }) {
@@ -79,8 +82,11 @@ export async function propagerEtapeModeleAuxDossiers(input: {
       rolesCloture: input.rolesCloture,
       delaiHeures: input.delaiHeures,
       acompte: input.acompte,
+      ...(input.acompteLibelle !== undefined ? { acompteLibelle: input.acompteLibelle } : {}),
       jalon: input.jalon,
       choixEcole: input.choixEcole,
+      ...(input.videoDemandee !== undefined ? { videoDemandee: input.videoDemandee, videoObligatoire: input.videoObligatoire ?? false, videoTitre: input.videoTitre ?? null } : {}),
+      ...(input.tachesVisiblesATous !== undefined ? { tachesVisiblesATous: input.tachesVisiblesATous } : {}),
       etapeModeleId: input.etapeModeleId,
       ...(input.titre ? { titre: input.titre } : {}),
     },

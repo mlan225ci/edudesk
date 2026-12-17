@@ -142,6 +142,15 @@ export function peutStatutVideo(porteur: PorteurRoles) {
   return !estLectureSeule(porteur) && aLeRole(porteur, "CEO", "ADMINISTRATEUR", "COMMUNITY_MANAGER");
 }
 
+/** Saisie des prises de vue : réservée au social manager. Les autres profils consultent seulement. */
+export function peutSaisirPriseDeVue(porteur: PorteurRoles) {
+  return !estLectureSeule(porteur) && aLeRole(porteur, "COMMUNITY_MANAGER");
+}
+
+export function peutPiloter(user: { id: string }, pilotageIds?: string | null) {
+  return (pilotageIds ?? "").split(",").map((id) => id.trim()).filter(Boolean).includes(user.id);
+}
+
 export function peutModifierMontant(porteur: PorteurRoles) {
   return !estLectureSeule(porteur) && unDesRoles(porteur, MONTANTS);
 }
@@ -210,14 +219,10 @@ export function rolesClotureDeLEtape(etape: {
   rolesCloture?: string | null;
   etapeModele?: { roles?: string | null; rolesCloture?: string | null } | null;
 }) {
-  const roles = rolesDeLEtape(etape).split(",");
   const sourceCloture = etape.etapeModele
-    ? (etape.etapeModele.rolesCloture ?? etape.etapeModele.roles ?? "")
+    ? (etape.etapeModele.rolesCloture ?? etape.etapeModele.roles ?? etape.rolesCloture ?? etape.roles ?? "")
     : (etape.rolesCloture ?? etape.roles ?? "");
-  // Les rôles de l'étape peuvent toujours clôturer ; rolesCloture du modèle peut en ajouter.
-  return Array.from(
-    new Set([...sourceCloture.split(","), ...roles].map((role) => role.trim()).filter(Boolean)),
-  ).join(",");
+  return Array.from(new Set(sourceCloture.split(",").map((role) => role.trim()).filter(Boolean))).join(",");
 }
 
 type EtapeAcces = {
@@ -226,9 +231,11 @@ type EtapeAcces = {
   delegation?: boolean;
   roles: string;
   rolesCloture?: string | null;
+  clotureIds?: string | null;
+  tachesVisiblesATous?: boolean;
   jalon?: string | null;
   choixEcole?: boolean;
-  etapeModele?: { roles?: string | null; rolesCloture?: string | null } | null;
+  etapeModele?: { roles?: string | null; rolesCloture?: string | null; tachesVisiblesATous?: boolean | null } | null;
 };
 
 /** Personne nommée sur l'étape (responsable ou délégué). */
@@ -251,17 +258,25 @@ export function intervientSurEtape(user: SessionUser, etape: EtapeAcces) {
  * (responsable, délégués) ou, à défaut de désignation stricte, aux profils de l'étape.
  * Direction / admin passent toujours.
  */
-export function peutManipulerTache(user: SessionUser, etape: EtapeAcces) {
+export function peutManipulerTache(user: SessionUser, etape: EtapeAcces, tache?: { assigneIds?: string | null }) {
   if (estLectureSeule(user) || user.role === "PARTENAIRE") return false;
   if (aLeRole(user, "CEO", "ADMINISTRATEUR")) return true;
+  const assignes = (tache?.assigneIds ?? "").split(",").map((id) => id.trim()).filter(Boolean);
+  if (assignes.length > 0) return assignes.includes(user.id);
   if (estDesigneSurEtape(user, etape)) {
-    // Délégation volontaire hors rôle : OK. Sinon le désigné doit coller aux rôles de l'étape.
     if (etape.delegation) return true;
     return chargeEtape(user, rolesDeLEtape(etape));
   }
-  // Pas encore de responsable nommé : les profils de l'étape peuvent avancer.
   if (!etape.responsableId && !etape.deleguesIds) return chargeEtape(user, rolesDeLEtape(etape));
   return false;
+}
+
+/** Consultation d'une tâche : distincte du droit de la cocher. */
+export function voitTache(user: SessionUser, etape: EtapeAcces, tache?: { assigneIds?: string | null }) {
+  if (voitToutLeDossier(user)) return true;
+  const visible = etape.etapeModele?.tachesVisiblesATous ?? etape.tachesVisiblesATous;
+  if (visible !== false) return true;
+  return peutManipulerTache(user, etape, tache);
 }
 
 export function intervientSurDossier(user: SessionUser, etapes: EtapeAcces[]) {
@@ -464,11 +479,9 @@ export function ongletsParametres(porteur: PorteurRoles, modules?: ModulesActifs
 export function peutCloturer(user: SessionUser, etape: EtapeAcces) {
   if (estLectureSeule(user)) return false;
   if (aLeRole(user, "CEO", "ADMINISTRATEUR")) return true;
-  // Les rôles de l'étape (dossier + modèle) ont toujours la main sur la clôture.
-  if (intervientSurEtape(user, etape)) return true;
-  const exclusifs = rolesClotureDeLEtape(etape);
-  if (exclusifs && chargeEtape(user, exclusifs)) return true;
-  return aLeRole(user, "RESPONSABLE_COMMERCIALE", "INFORMATICIEN_VISA");
+  const personnes = (etape.clotureIds ?? "").split(",").map((id) => id.trim()).filter(Boolean);
+  if (personnes.length > 0) return personnes.includes(user.id);
+  return chargeEtape(user, rolesClotureDeLEtape(etape));
 }
 
 export function peutRouvrir(user: SessionUser) {

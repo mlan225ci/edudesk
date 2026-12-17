@@ -30,11 +30,13 @@ import { ROLES, labelRole, labelRoles, labelTypePaiement, numerosEtapes, typePou
 import { BoutonEnvoi, FormAction, Formulaire } from "@/components/formulaire";
 import { Tiroir } from "@/components/tiroir";
 import { Badge, Champ, EnTete, Info } from "@/components/ui";
+import { DemandeVideo } from "@/components/demande-video";
 import { ajouterElementModele, ajouterEtape } from "@/server/actions";
 import {
   ajouterIssueModele,
   basculerObligatoireModele,
   deplacerEtapeModele,
+  definirPilotageProcedure,
   modifierEtapeModele,
   modifierProcedure,
   publierProcedure,
@@ -53,6 +55,7 @@ const ACOMPTES = [
   { value: "BASSIN", label: "Honoraires de soumission" },
   { value: "INVITATION", label: "Honoraires d'invitation" },
   { value: "PASSEPORT", label: "Dépôt du passeport" },
+  { value: "AUTRE", label: "Autre (intitulé libre)" },
 ];
 
 const JALONS = [
@@ -77,20 +80,26 @@ export async function generateMetadata({ params }: { params: Promise<{ id: strin
 function CasesRoles({
   coches = [],
   titulaires = {},
+  nom = "roles",
+  legende = "Qui s'en occupe ?",
+  aide = "Cocher ou décocher un rôle met immédiatement à jour les droits sur tous les dossiers ouverts. Le nom affiché est celui du compte qui porte réellement ce rôle.",
 }: {
   coches?: string[];
   titulaires?: Record<string, string[]>;
+  nom?: string;
+  legende?: string;
+  aide?: string;
 }) {
   return (
     <fieldset className="etiquette">
-      <legend className="mb-1.5">Qui s&apos;en occupe ?</legend>
-      <p className="mb-2 text-xs text-ink/55">Cocher ou décocher un rôle met immédiatement à jour les droits sur tous les dossiers ouverts : accès donné à l&apos;ajout, retiré au retrait (tâches, pièces, clôture, etc.). Le nom affiché est celui du compte qui porte réellement ce rôle.</p>
+      <legend className="mb-1.5">{legende}</legend>
+      <p className="mb-2 text-xs text-ink/55">{aide}</p>
       <div className="grid grid-cols-2 gap-2">
         {ROLES.filter((role) => role.value !== "PARTENAIRE").map((role) => {
           const gens = titulaires[role.value] ?? [];
           return (
-            <label key={role.value} className="flex cursor-pointer items-start gap-2 rounded-xl border border-ink/10 px-3 py-2 text-xs font-medium has-checked:border-desk has-checked:bg-desk/[0.05]">
-              <input type="checkbox" name="roles" value={role.value} className="mt-0.5 accent-desk" defaultChecked={coches.includes(role.value)} />
+            <label key={`${nom}-${role.value}`} className="flex cursor-pointer items-start gap-2 rounded-xl border border-ink/10 px-3 py-2 text-xs font-medium has-checked:border-desk has-checked:bg-desk/[0.05]">
+              <input type="checkbox" name={nom} value={role.value} className="mt-0.5 accent-desk" defaultChecked={coches.includes(role.value)} />
               <span className="min-w-0">
                 <span className="block">{role.label}</span>
                 <span className={`block font-normal ${gens.length ? "text-ink/55" : "text-cap"}`}>
@@ -174,6 +183,14 @@ export default async function ProcedurePage({ params }: { params: Promise<{ id: 
         return principal ? nomComplet(compte) : `${nomComplet(compte)} (secondaire)`;
       });
   }
+  const equipe = aLeRole(user, "CEO")
+    ? await prisma.user.findMany({
+        where: { actif: true, NOT: { role: "PARTENAIRE" } },
+        select: { id: true, prenom: true, nom: true, role: true },
+        orderBy: [{ prenom: "asc" }, { nom: "asc" }],
+      })
+    : [];
+  const pilotage = new Set((procedure.pilotageIds ?? "").split(",").filter(Boolean));
   const controles = [
     { ok: procedure.etapes.length > 0, texte: "Au moins une étape" },
     { ok: procedure.etapes.some((etape) => etape.acompte === "DOSSIER"), texte: "Une étape exige l'acompte d'ouverture (contrat signé et acompte confirmé)" },
@@ -268,6 +285,27 @@ export default async function ProcedurePage({ params }: { params: Promise<{ id: 
         </Formulaire>
       </article>
 
+      {aLeRole(user, "CEO") ? (
+        <article className="carte grid gap-3">
+          <div>
+            <h2 className="font-semibold">Pilotage de l'étape</h2>
+            <p className="text-sm text-ink/55">Les personnes cochées peuvent changer l'échéance, réaffecter l'étape et attribuer les tâches sur tous les dossiers de cette procédure. Les autres ne voient pas ce bloc.</p>
+          </div>
+          <FormAction action={definirPilotageProcedure} succes="Pilotage enregistré" className="grid gap-3">
+            <input type="hidden" name="procedureId" value={procedure.id} />
+            <div className="grid max-h-64 gap-1.5 overflow-y-auto rounded-xl border border-ink/10 p-2.5 text-sm">
+              {equipe.map((personne) => (
+                <label key={personne.id} className="flex items-center gap-2">
+                  <input type="checkbox" name="pilotageId" value={personne.id} defaultChecked={pilotage.has(personne.id)} className="accent-desk" />
+                  {nomComplet(personne)} · <span className="text-ink/55">{labelRole(personne.role)}</span>
+                </label>
+              ))}
+            </div>
+            <BoutonEnvoi className="bouton w-fit">Enregistrer le pilotage</BoutonEnvoi>
+          </FormAction>
+        </article>
+      ) : null}
+
       <ol className="relative grid gap-4 border-l-2 border-dashed border-desk/20 pl-6 md:ml-4">
         {procedure.etapes.map((etape, index) => {
           const paiement = typePourAcompte(etape.acompte);
@@ -302,8 +340,9 @@ export default async function ProcedurePage({ params }: { params: Promise<{ id: 
                         </span>
                       ) : <span className="font-semibold text-cap">Aucun responsable</span>}</span>
                       <span className="flex items-center gap-1"><Clock size={13} /> {delaiCourt(etape.delaiHeures)}</span>
-                      {paiement ? <span className="flex items-center gap-1 font-semibold text-ink/70"><Wallet size={13} /> {labelTypePaiement(paiement)} exigé</span> : null}
+                      {paiement ? <span className="flex items-center gap-1 font-semibold text-ink/70"><Wallet size={13} /> {etape.acompte === "AUTRE" && etape.acompteLibelle ? etape.acompteLibelle : labelTypePaiement(paiement)} exigé</span> : null}
                       {etape.rolesCloture ? <span>Clôture : {labelRoles(etape.rolesCloture)}</span> : null}
+                      {etape.videoDemandee && etape.videoTitre ? <span>Vidéo : {etape.videoTitre}</span> : null}
                     </p>
                   </div>
                   <div className="flex items-center gap-1">
@@ -331,6 +370,9 @@ export default async function ProcedurePage({ params }: { params: Promise<{ id: 
                             {ACOMPTES.map((option) => <option key={option.value} value={option.value}>{option.label}</option>)}
                           </select>
                         </Champ>
+                        <Champ label="Intitulé si « Autre »" aide="Utilisé seulement quand le paiement exigé est Autre.">
+                          <input className="champ" name="acompteLibelle" defaultValue={etape.acompteLibelle ?? ""} placeholder="Ex. Frais de traduction" />
+                        </Champ>
                         <Champ label="Rôle de l'étape" aide="L'étape « Contrat » déclenche l'ouverture formelle et l'envoi du code de suivi au client.">
                           <select className="champ" name="jalon" defaultValue={etape.jalon ?? ""}>
                             {JALONS.map((option) => <option key={option.value} value={option.value}>{option.label}</option>)}
@@ -343,7 +385,22 @@ export default async function ProcedurePage({ params }: { params: Promise<{ id: 
                             <span className="block text-xs text-ink/55">L'étape reste ouverte tant qu'aucune école n'est retenue dans le dossier.</span>
                           </span>
                         </label>
+                        <DemandeVideo demandee={etape.videoDemandee} obligatoire={etape.videoObligatoire} titre={etape.videoTitre ?? ""} />
+                        <label className="flex items-start gap-2.5 rounded-xl bg-paper p-3.5 text-sm">
+                          <input type="checkbox" name="tachesVisiblesATous" defaultChecked={etape.tachesVisiblesATous} className="mt-0.5 h-4 w-4 accent-desk" />
+                          <span>
+                            <span className="font-semibold">Tout le monde sur l'étape voit toutes les tâches</span>
+                            <span className="block text-xs text-ink/55">Décoché : chacun ne voit que les tâches qui lui sont attribuées. Voir n'autorise pas à cocher.</span>
+                          </span>
+                        </label>
                         <CasesRoles coches={etape.roles.split(",")} titulaires={titulairesParRole} />
+                        <CasesRoles
+                          nom="rolesCloture"
+                          legende="Qui peut clôturer ?"
+                          aide="Si aucune case n'est cochée, les rôles de l'étape peuvent clôturer. Sinon, seuls les rôles cochés ici le peuvent."
+                          coches={(etape.rolesCloture ?? etape.roles).split(",")}
+                          titulaires={titulairesParRole}
+                        />
                       </Formulaire>
                     </Tiroir>
                     <FormAction action={supprimerEtapeModele} succes="Étape supprimée" confirmer={`Supprimer l'étape « ${etape.titre} » ? Les dossiers déjà ouverts ne changent pas.`}>

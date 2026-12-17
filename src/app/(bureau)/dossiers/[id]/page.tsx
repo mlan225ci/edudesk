@@ -15,18 +15,19 @@ import { Formulaire, FormAction, BoutonEnvoi } from "@/components/formulaire";
 import { Avatar, Badge, Champ, Choix, Progression } from "@/components/ui";
 import { Tiroir } from "@/components/tiroir";
 import { EtapeCourante } from "@/components/etape-courante";
+import { TypeLien } from "@/components/type-lien";
 import { ListeDocuments, type DocumentVue } from "@/components/documents";
 import { PanneauCandidatures } from "@/components/candidatures";
 import { PanneauDevis } from "@/components/panneau-devis";
 import { PanneauTraductions } from "@/components/panneau-traductions";
-import { ajouterDocuments, encaisser, modifierLimite, modifierMontantConvenu, reaffecter, relancerResponsable, renvoyerCodeSuivi, reorienter, restaurerDossier, signerContrat, supprimerDossier } from "@/server/actions";
+import { ajouterDocuments, attribuerTache, definirClotureEtape, encaisser, modifierLimite, modifierMontantConvenu, reaffecter, relancerResponsable, renvoyerCodeSuivi, reorienter, restaurerDossier, signerContrat, supprimerDossier } from "@/server/actions";
 import { relancerPieces, textesCourrier } from "@/server/communication-actions";
 import { lireModules } from "@/server/modules";
 import { lireDocuments, suiviClientActif } from "@/server/parametres";
-import { videoDeLEtape, labelStatutVideo, statutsVideo } from "@/lib/videos";
-import { aLeRole, chargeEtape, estProduction, etapesConcernant, intervientSurDossier, intervientSurEtape, limiteAuxClientsAttribues, peutAgirPartieProcedure, peutCandidatures, peutCloturer, peutConsulterDossier, peutDemanderPiece, peutDevis, peutEncaisser, peutLiensDossier, peutManipulerTache, peutMarquerRdv, peutModifierMontant, peutPiece, peutPointsCandidat, peutReaffecter, peutRestaurer, peutRouvrir, peutSigner, peutStatutVideo, peutSupprimerDossier, rolesClotureDeLEtape, rolesDeLEtape, voitEcoles, voitFinance, voitRdvVideo, voitToutLeDossier } from "@/server/permissions";
+import { labelStatutVideo, statutsVideo } from "@/lib/videos";
+import { aLeRole, chargeEtape, estProduction, etapesConcernant, intervientSurDossier, intervientSurEtape, limiteAuxClientsAttribues, peutAgirPartieProcedure, peutCandidatures, peutCloturer, peutConsulterDossier, peutDemanderPiece, peutDevis, peutEncaisser, peutLiensDossier, peutManipulerTache, peutModifierMontant, peutPiece, peutPiloter, peutPointsCandidat, peutRestaurer, peutRouvrir, peutSaisirPriseDeVue, peutSigner, peutSupprimerDossier, rolesClotureDeLEtape, rolesDeLEtape, voitEcoles, voitFinance, voitTache, voitToutLeDossier } from "@/server/permissions";
 import { marquerRdvVideo, marquerStatutVideo } from "@/server/social-actions";
-import { enregistrerEcoleAdmission, enregistrerLien, enregistrerPoints, enregistrerSuiviTcf, enregistrerTarifsDossier, enregistrerVideoLien } from "@/server/suite-actions";
+import { enregistrerEcoleAdmission, enregistrerLien, enregistrerPoints, enregistrerSuiviTcf, enregistrerTarifsDossier, enregistrerVideoLien, supprimerLien } from "@/server/suite-actions";
 import { fraisVisaXof, regleActive } from "@/server/regles";
 import { requireUser } from "@/server/session";
 
@@ -68,6 +69,16 @@ function epurerHistorique<T extends AuditVue>(audits: T[]) {
     else groupes.push({ ...audit, fois: 1 });
   }
   return groupes;
+}
+
+function titreVideoEtape(etape: {
+  videoDemandee: boolean;
+  videoTitre: string | null;
+  etapeModele?: { videoDemandee?: boolean | null; videoTitre?: string | null } | null;
+}) {
+  const demandee = etape.videoDemandee || Boolean(etape.etapeModele?.videoDemandee);
+  if (!demandee) return null;
+  return etape.videoTitre || etape.etapeModele?.videoTitre || null;
 }
 
 function LigneHistorique({ audits }: { audits: (AuditVue & { fois: number })[] }) {
@@ -114,7 +125,7 @@ export default async function DossierPage({
       etapes: {
         orderBy: { rang: "asc" },
         include: {
-          etapeModele: { select: { roles: true, rolesCloture: true } },
+          etapeModele: { select: { roles: true, rolesCloture: true, videoDemandee: true, videoTitre: true } },
           taches: { orderBy: { ordre: "asc" } },
           pieces: { orderBy: { ordre: "asc" } },
           issues: { orderBy: { ordre: "asc" } },
@@ -143,7 +154,7 @@ export default async function DossierPage({
     fraisVisaXof(),
     prisma.etapeModele.findMany({
       where: { procedureId: dossier.procedureId },
-      select: { id: true, titre: true, roles: true, rolesCloture: true, choixEcole: true, jalon: true },
+      select: { id: true, titre: true, roles: true, rolesCloture: true, choixEcole: true, jalon: true, videoDemandee: true, videoTitre: true },
     }),
   ]);
   const modeleParTitre = new Map(modelesProcedure.map((modele) => [modele.titre, modele]));
@@ -216,7 +227,6 @@ export default async function DossierPage({
   const peutSignerIci = peutSigner(user) || peutAgirPartieProcedure(user, etapesAvecModele, (etape) => etape.jalon === "CONTRAT");
   const peutPointsIci = peutPointsCandidat(user) || surEtapeTcf || voitTout;
   const peutLiensIci = peutLiensDossier(user) || voitTout;
-  const peutRdvIci = peutMarquerRdv(user) || surEtapeCourante || voitTout;
   const peutDemanderIci =
     peutDemanderPiece(user) ||
     aLeRole(user, "RESPONSABLE_COMMERCIALE", "ASSISTANTE_ADMINISTRATIVE") ||
@@ -275,6 +285,7 @@ export default async function DossierPage({
               {dossier.client.numero ? `N° ${dossier.client.numero} · ` : ""}{dossier.reference} · {dossier.procedure.nom}
             </p>
             <h1 className="truncate text-2xl font-bold tracking-tight">{nomComplet(dossier.client)}</h1>
+            {dossier.commentaire ? <p className="mt-2 max-w-2xl whitespace-pre-wrap text-sm text-ink/70">{dossier.commentaire}</p> : null}
             <div className="mt-1.5 flex flex-wrap items-center gap-2">
               <Badge ton={TON_STATUT[dossier.statut]} point>{STATUTS[dossier.statut]}</Badge>
               {dossier.attentePieces ? <Badge ton="cap" point>En attente de pièces</Badge> : null}
@@ -338,13 +349,13 @@ export default async function DossierPage({
       ) : null}
 
       <FriseEtapes
-        etapes={dossier.etapes.map((etape) => ({
+        etapes={etapesAvecModele.map((etape) => ({
           id: etape.id,
           numero: numeros.get(etape.id) ?? String(etape.rang),
           titre: etape.titre,
           statut: etape.statut,
           retard: Boolean(etape.statut === "EN_COURS" && etape.limiteLe && etape.limiteLe < maintenant),
-          video: videoDeLEtape(etape.titre, etape.taches.map((tache) => tache.libelle))?.libelle,
+          video: titreVideoEtape(etape),
         }))}
       />
 
@@ -395,19 +406,25 @@ export default async function DossierPage({
           </div>
           {liensAffiches.map((lien) => {
             const reste = Math.ceil((lien.echeanceLe.getTime() - Date.now()) / 864e5);
-            return <p key={lien.id} className="text-sm">{libelleLien(lien.code)} · {reste < 0 ? "expiré" : `${reste} jour(s)`} · <a className="text-desk" href={lien.url}>{lien.url}</a></p>;
+            const adresse = lien.url.startsWith("http") ? lien.url : `https://${lien.url}`;
+            return (
+              <p key={lien.id} className="flex flex-wrap items-center gap-2 text-sm">
+                <span>{libelleLien(lien.code, lien.libelle)} · {reste < 0 ? "expiré" : `${reste} jour(s)`} ·</span>
+                <a className="min-w-0 max-w-full break-all text-desk hover:underline" href={adresse} target="_blank" rel="noreferrer">{lien.url}</a>
+                {peutLiensIci ? (
+                  <FormAction action={supprimerLien} succes="Lien supprimé" confirmer="Supprimer ce lien ? Les autres liens du dossier sont conservés.">
+                    <input type="hidden" name="lienId" value={lien.id} />
+                    <BoutonEnvoi className="bouton-fantome px-2 text-xs text-cap">Supprimer</BoutonEnvoi>
+                  </FormAction>
+                ) : null}
+              </p>
+            );
           })}
           {peutLiensIci ? (
-            <Formulaire action={enregistrerLien} submit="Enregistrer le lien" succes="Lien enregistré" className="grid gap-3 sm:grid-cols-3">
+            <Formulaire action={enregistrerLien} submit="Ajouter le lien" succes="Lien enregistré" className="grid gap-3 sm:grid-cols-2">
               <input type="hidden" name="dossierId" value={dossier.id} />
-              <Champ label="Lien">
-                <select className="champ" name="code" required>
-                  {liensDemandes.map((lien) => (
-                    <option key={lien.code} value={lien.code}>{lien.mois ? `${lien.libelle} · ${lien.mois} mois` : lien.libelle}</option>
-                  ))}
-                </select>
-              </Champ>
-              <Champ label="Adresse"><input className="champ" name="url" placeholder="https://" required /></Champ>
+              <TypeLien options={liensDemandes.map((lien) => ({ code: lien.code, libelle: lien.mois ? `${lien.libelle} · ${lien.mois} mois` : lien.libelle }))} />
+              <Champ label="Adresse"><textarea className="champ min-h-20 break-all" name="url" placeholder="https://" required rows={3} /></Champ>
               <Champ label="Fin de validité" aide={liensDemandes.some((lien) => lien.mois) ? "Laissée vide, le délai par défaut s'applique (TCF 3 mois, WES 2 mois)." : "Date de fin de validité du lien."}><input className="champ" type="date" name="echeanceLe" /></Champ>
             </Formulaire>
           ) : null}
@@ -415,39 +432,33 @@ export default async function DossierPage({
       ) : null}
 
       {(() => {
-        const videos = etapesAvecModele
-          .filter((etape) => lectureEtapes || peutStatutVideo(user) || voitRdvVideo(user) || intervientSurEtape(user, etape))
-          .flatMap((etape) => {
-            const video = videoDeLEtape(etape.titre, etape.taches.map((tache) => tache.libelle));
-            return video ? [{ etape, video }] : [];
-          });
+        const videos = etapesAvecModele.filter((etape) => titreVideoEtape(etape) || etape.videoLien);
         if (!videos.length) return null;
+        const saisie = peutSaisirPriseDeVue(user);
         const rdv = dossier.rdvVideoLe ? dossier.rdvVideoLe.toISOString().slice(0, 16) : "";
-        const voitBlocVideo = voitTout || peutStatutVideo(user) || voitRdvVideo(user) || videos.some(({ etape }) => intervientSurEtape(user, etape));
-        if (!voitBlocVideo) return null;
         return (
           <article className="carte grid gap-4">
             <div className="flex flex-wrap items-start justify-between gap-3">
               <div>
                 <h2 className="font-bold">Prises de vue</h2>
-                <p className="text-sm text-ink/55">Vidéo 1 signature de contrat, vidéo 2 retour d'expérience, vidéo 3 résultat du visa. Seules les vidéos de vos étapes apparaissent ici.</p>
+                <p className="text-sm text-ink/55">Le social manager enregistre les prises de vue. Les autres profils consultent seulement.</p>
               </div>
-              {peutRdvIci && !lectureSeule ? (
-                  <Formulaire action={marquerRdvVideo} submit="Enregistrer le rendez-vous" succes="Rendez-vous enregistré" className="grid gap-2">
-                    <input type="hidden" name="dossierId" value={dossier.id} />
-                    <Champ label="Date et heure">
-                      <input className="champ" type="datetime-local" name="rdvVideoLe" defaultValue={rdv} />
-                    </Champ>
-                  </Formulaire>
-                ) : (
-                  <p className="text-sm font-semibold">{rdv ? `Rendez-vous le ${formatDate(dossier.rdvVideoLe!)}` : "Aucun rendez-vous noté"}</p>
-                )}
+              {saisie ? (
+                <Formulaire action={marquerRdvVideo} submit="Enregistrer le rendez-vous" succes="Rendez-vous enregistré" className="grid gap-2">
+                  <input type="hidden" name="dossierId" value={dossier.id} />
+                  <Champ label="Date et heure">
+                    <input className="champ" type="datetime-local" name="rdvVideoLe" defaultValue={rdv} />
+                  </Champ>
+                </Formulaire>
+              ) : (
+                <p className="text-sm font-semibold">{rdv ? `Rendez-vous le ${formatDate(dossier.rdvVideoLe!)}` : "Aucun rendez-vous noté"}</p>
+              )}
             </div>
             <div className="grid gap-3">
-              {videos.map(({ etape, video }) => (
+              {videos.map((etape) => (
                 <div key={etape.id} className="grid gap-2 rounded-xl border border-ink/10 px-3 py-3">
                   <div className="flex flex-wrap items-center justify-between gap-2">
-                    <p className="font-semibold">{video.libelle}</p>
+                    <p className="font-semibold">{titreVideoEtape(etape) || "Vidéo enregistrée"}{etape.videoObligatoire ? " · obligatoire" : ""}</p>
                     <div className="flex flex-wrap items-center gap-2 text-xs text-ink/50">
                       <span>{etape.titre}{etape.statutVideo ? ` · ${labelStatutVideo(etape.statutVideo)}` : ""}{etape.precisionVideo ? ` · ${etape.precisionVideo}` : ""}</span>
                       <Badge ton={etape.videoLimiteLe && etape.videoLimiteLe < new Date() && etape.statutVideo !== "TERMINE" ? "cap" : "gris"}>
@@ -459,8 +470,10 @@ export default async function DossierPage({
                     <a href={etape.videoLien} target="_blank" rel="noreferrer" className="text-xs font-semibold text-desk underline break-all">
                       Voir le lien vidéo : {etape.videoLien}
                     </a>
-                  ) : null}
-                  {(peutStatutVideo(user) || intervientSurEtape(user, etape) || voitTout) && !lectureSeule ? (
+                  ) : (
+                    <p className="text-xs text-ink/45">Lien pas encore déposé.</p>
+                  )}
+                  {saisie ? (
                     <div className="grid gap-2">
                       <Formulaire action={marquerStatutVideo} submit="Enregistrer le statut" succes="Statut vidéo enregistré" className="grid gap-2 sm:grid-cols-2">
                         <input type="hidden" name="etapeId" value={etape.id} />
@@ -474,7 +487,7 @@ export default async function DossierPage({
                           <input className="champ" name="precisionVideo" defaultValue={etape.precisionVideo ?? ""} placeholder="Autre statut" />
                         </Champ>
                       </Formulaire>
-                      <Formulaire action={enregistrerVideoLien} submit="Enregistrer le lien" succes="Lien vidéo enregistré" className="grid gap-2 sm:grid-cols-[1fr_auto] sm:items-end">
+                      <Formulaire action={enregistrerVideoLien} submit="Enregistrer le lien" succes="Lien vidéo enregistré" className="grid gap-2">
                         <input type="hidden" name="etapeId" value={etape.id} />
                         <Champ label="Lien de la vidéo (Drive, YouTube, TikTok…)">
                           <input className="champ" type="url" name="videoLien" defaultValue={etape.videoLien ?? ""} placeholder="https://" />
@@ -538,6 +551,7 @@ export default async function DossierPage({
                     {numeros.get(courante.id) === "Contrat" ? "Étape contrat en cours" : `Étape ${numeros.get(courante.id)} en cours`}
                   </p>
                   <h2 className="mt-0.5 text-xl font-bold">{courante.titre}</h2>
+                  {titreVideoEtape(courante) ? <p className="mt-1 text-sm font-semibold text-desk">{titreVideoEtape(courante)}</p> : null}
                   <p className="mt-2 flex flex-wrap items-center gap-2 text-sm text-ink/65">
                     <UserRound size={15} />
                     {responsable ? (
@@ -575,10 +589,10 @@ export default async function DossierPage({
                   <EtapeCourante
                     etapeId={courante.id}
                     dossierId={dossier.id}
-                    taches={courante.taches.map((tache) => ({ id: tache.id, libelle: tache.libelle, obligatoire: tache.obligatoire, faite: tache.faite }))}
+                    taches={courante.taches.filter((tache) => voitTache(user, courante, tache)).map((tache) => ({ id: tache.id, libelle: tache.libelle, obligatoire: tache.obligatoire, faite: tache.faite, peutCocher: peutManipulerTache(user, courante, tache) }))}
                     pieces={courante.pieces.map((piece) => ({ id: piece.id, libelle: piece.libelle, obligatoire: piece.obligatoire, recue: piece.recue, fichier: Boolean(piece.fichierChemin) }))}
                     issues={courante.issues.map((issue) => ({ id: issue.id, libelle: issue.libelle, effet: issue.effet }))}
-                    attentePaiement={typeRequis && !paiementPresent ? labelTypePaiement(typeRequis) : null}
+                    attentePaiement={typeRequis && !paiementPresent ? (courante.acompte === "AUTRE" && courante.acompteLibelle ? courante.acompteLibelle : labelTypePaiement(typeRequis)) : null}
                     ecoleManquante={Boolean(courante.choixEcole && !ecoleRetenue)}
                     peutAgir={surEtapeCourante && peutAgir}
                     peutAgirTaches={surEtapeCourante && peutManipulerTache(user, courante)}
@@ -779,7 +793,7 @@ export default async function DossierPage({
                 <p className="mt-3 text-xs text-ink/60">Frais de visa, responsable commerciale : <Montant valeur={fraisVisa} />.</p>
               ) : null}
               {typeRequis && !paiementPresent ? (
-                <p className="mt-3 rounded-xl bg-edu/15 px-3 py-2 text-xs font-medium">Cette étape attend : {labelTypePaiement(typeRequis)}.</p>
+                <p className="mt-3 rounded-xl bg-edu/15 px-3 py-2 text-xs font-medium">Cette étape attend : {courante?.acompte === "AUTRE" && courante.acompteLibelle ? courante.acompteLibelle : labelTypePaiement(typeRequis)}.</p>
               ) : null}
               <div className="mt-3 flex flex-wrap gap-2">
                 {peutEncaisser(user) ? (
@@ -903,19 +917,16 @@ export default async function DossierPage({
             </article>
           ) : null}
 
-          {courante && !lectureSeule && (aLeRole(user, "CEO") || peutReaffecter(user)) ? (
+          {courante && !lectureSeule && peutPiloter(user, dossier.procedure.pilotageIds) ? (
             <article className="carte grid gap-4">
               <h2 className="flex items-center gap-2 font-semibold"><AlarmClock size={18} className="text-ink/40" /> Pilotage de l'étape</h2>
-              {aLeRole(user, "CEO") ? (
-                <Formulaire action={modifierLimite} submit="Changer l'échéance" succes="Échéance mise à jour" boutonClassName="bouton-second">
-                  <input type="hidden" name="etapeId" value={courante.id} />
-                  <Champ label="Nouvelle échéance">
-                    <input className="champ" type="datetime-local" name="limite" />
-                  </Champ>
-                </Formulaire>
-              ) : null}
-              {peutReaffecter(user) ? (
-                <Formulaire action={reaffecter} submit="Réaffecter / Déléguer" succes="Étape réaffectée, les personnes sont prévenues" boutonClassName="bouton-second">
+              <Formulaire action={modifierLimite} submit="Changer l'échéance" succes="Échéance mise à jour" boutonClassName="bouton-second">
+                <input type="hidden" name="etapeId" value={courante.id} />
+                <Champ label="Nouvelle échéance">
+                  <input className="champ" type="datetime-local" name="limite" />
+                </Champ>
+              </Formulaire>
+              <Formulaire action={reaffecter} submit="Réaffecter / Déléguer" succes="Étape réaffectée, les personnes sont prévenues" boutonClassName="bouton-second">
                   <input type="hidden" name="etapeId" value={courante.id} />
                   <Champ label="Confier / déléguer l'étape à (plusieurs choix possibles)" aide={`Profils de l'étape : ${labelRoles(rolesDeLEtape(courante)) || "aucun"}. Un autre profil sera traité comme délégation.`}>
                     <div className="grid max-h-48 gap-1.5 overflow-y-auto rounded-xl border border-ink/10 p-2.5 text-sm">
@@ -945,7 +956,44 @@ export default async function DossierPage({
                     </div>
                   </Champ>
                 </Formulaire>
+              {courante.taches.length ? (
+                <div className="grid gap-2 border-t border-ink/10 pt-3">
+                  <p className="text-sm font-semibold">Attribution des tâches</p>
+                  {courante.taches.map((tache) => {
+                    const choisis = new Set((tache.assigneIds ?? "").split(",").filter(Boolean));
+                    const eligibles = utilisateurs.filter((item) => chargeEtape(item, rolesDeLEtape(courante)) || item.id === courante.responsableId);
+                    return (
+                      <FormAction key={tache.id} action={attribuerTache} succes="Tâche attribuée" className="grid gap-2">
+                        <input type="hidden" name="tacheId" value={tache.id} />
+                        <p className="text-sm">{tache.libelle}</p>
+                        <div className="grid max-h-32 gap-1 overflow-y-auto text-sm">
+                          {eligibles.map((item) => (
+                            <label key={item.id} className="flex items-center gap-2">
+                              <input type="checkbox" name="assigneId" value={item.id} defaultChecked={choisis.has(item.id)} className="accent-desk" />
+                              {nomComplet(item)}
+                            </label>
+                          ))}
+                        </div>
+                        <BoutonEnvoi className="bouton-second">Attribuer</BoutonEnvoi>
+                      </FormAction>
+                    );
+                  })}
+                </div>
               ) : null}
+              <FormAction action={definirClotureEtape} succes="Personnes autorisées à clôturer mises à jour" className="grid gap-2 border-t border-ink/10 pt-3">
+                <input type="hidden" name="etapeId" value={courante.id} />
+                <Champ label="Personnes autorisées à clôturer" aide="Si personne n'est cochée, les rôles de clôture de la procédure s'appliquent.">
+                  <div className="grid max-h-32 gap-1 overflow-y-auto text-sm">
+                    {utilisateurs.filter((item) => chargeEtape(item, rolesClotureDeLEtape(courante)) || chargeEtape(item, rolesDeLEtape(courante))).map((item) => (
+                      <label key={item.id} className="flex items-center gap-2">
+                        <input type="checkbox" name="clotureId" value={item.id} defaultChecked={(courante.clotureIds ?? "").split(",").includes(item.id)} className="accent-desk" />
+                        {nomComplet(item)}
+                      </label>
+                    ))}
+                  </div>
+                </Champ>
+                <BoutonEnvoi className="bouton-second">Enregistrer la clôture</BoutonEnvoi>
+              </FormAction>
               <Formulaire action={relancerResponsable} submit="Relancer le responsable" succes="Relance envoyée" boutonClassName="bouton-second" className="grid gap-2 border-t border-ink/10 pt-3">
                 <input type="hidden" name="etapeId" value={courante.id} />
                 <Champ label="Message de relance (optionnel)">

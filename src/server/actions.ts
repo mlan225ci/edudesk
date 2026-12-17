@@ -33,10 +33,11 @@ import {
   peutCloturer,
   peutManipulerTache,
   peutPiece,
+  peutPiloter,
+  rolesClotureDeLEtape,
   rolesDeLEtape,
   peutModifierMontant,
   peutParametrer,
-  peutReaffecter,
   peutSigner,
   peutValiderConges,
   aLeRole,
@@ -574,7 +575,8 @@ export async function ouvrirDossier(_etat: EtatAction, formData: FormData): Prom
   if (!peutCreerClient(user)) return { error: "Vous ne pouvez pas ouvrir de dossier." };
   const clientId = String(formData.get("clientId") ?? "");
   const procedureId = String(formData.get("procedureId") ?? "");
-  const cree = await creerDossier({ clientId, procedureId, actor: user });
+  const commentaire = String(formData.get("commentaire") ?? "").trim().slice(0, 4000);
+  const cree = await creerDossier({ clientId, procedureId, actor: user, commentaire });
   if (!cree.ok) return { error: cree.error, manques: cree.manques };
   const procedure = await prisma.procedure.findUnique({ where: { id: procedureId }, select: { destination: true } });
   if (procedure) await prisma.client.updateMany({ where: { id: clientId, paysVise: null }, data: { paysVise: procedure.destination } });
@@ -767,27 +769,39 @@ export async function basculerTache(formData: FormData) {
   });
   if (!tache || tache.etape.statut !== "EN_COURS") return;
   const etapeAcces = await chargerEtapePourAcces(tache.etape.id);
-  if (!etapeAcces || !peutManipulerTache(user, etapeAcces)) return { error: "Seules les personnes désignées sur cette étape peuvent cocher cette tâche." };
+  if (!etapeAcces || !peutManipulerTache(user, etapeAcces, tache)) return { error: "Seules les personnes attribuées à cette tâche peuvent la cocher." };
   const direction = aLeRole(user, "CEO", "ADMINISTRATEUR");
+  const explicitementAttribuee = (tache.assigneIds ?? "").split(",").map((id) => id.trim()).includes(user.id);
   const [limiterEcole, limiterAssistante, limiterCommercial, prevenir] = await Promise.all([
     regleActive("informaticienEcole"),
     regleActive("assistanteEtape3"),
     regleActive("commercialSansChoix"),
     regleActive("notifierTache"),
   ]);
-  if (limiterEcole && !direction && aLeRole(user, "INFORMATICIEN_ECOLE") && /formation|soumettre/i.test(tache.libelle)) return;
-  if (
-    limiterAssistante &&
-    !direction &&
-    aLeRole(user, "ASSISTANTE_ADMINISTRATIVE") &&
-    tache.etape.dossier.procedure.code === "FRANCE_PUBLIC" &&
-    tache.etape.titre !== "Analyse et proposition"
-  ) {
-    return;
+  // Une attribution individuelle prime sur les blocages par mot-clé : la personne désignée peut traiter sa tâche.
+  if (!explicitementAttribuee) {
+    if (limiterEcole && !direction && aLeRole(user, "INFORMATICIEN_ECOLE") && /formation|soumettre/i.test(tache.libelle)) {
+      return { error: "Cette tâche n'est pas attribuée à votre profil." };
+    }
+    if (
+      limiterAssistante &&
+      !direction &&
+      aLeRole(user, "ASSISTANTE_ADMINISTRATIVE") &&
+      tache.etape.dossier.procedure.code === "FRANCE_PUBLIC" &&
+      tache.etape.titre !== "Analyse et proposition"
+    ) {
+      return { error: "Cette tâche n'est pas dans votre étape." };
+    }
+    if (limiterCommercial && !direction && aLeRole(user, "COMMERCIAL") && !aLeRole(user, "RESPONSABLE_COMMERCIALE") && /traduction|choix d'école|choix ecole/i.test(tache.libelle)) {
+      return { error: "Cette tâche n'est pas attribuée à votre profil." };
+    }
+    if (!direction && aLeRole(user, "COMMUNITY_MANAGER") && /signature|contrat/i.test(tache.libelle) && /vidéo|video/i.test(tache.etape.titre)) {
+      return { error: "Cette tâche n'est pas attribuée à votre profil." };
+    }
+    if (aLeRole(user, "ADMINISTRATEUR") && !aLeRole(user, "CEO") && /vidéo|video/i.test(tache.libelle) && /vidéo|video/i.test(tache.etape.titre)) {
+      return { error: "Cette tâche n'est pas attribuée à votre profil." };
+    }
   }
-  if (limiterCommercial && !direction && aLeRole(user, "COMMERCIAL") && !aLeRole(user, "RESPONSABLE_COMMERCIALE") && /traduction|choix d'école|choix ecole/i.test(tache.libelle)) return;
-  if (!direction && aLeRole(user, "COMMUNITY_MANAGER") && /signature|contrat/i.test(tache.libelle) && /vidéo|video/i.test(tache.etape.titre)) return;
-  if (aLeRole(user, "ADMINISTRATEUR") && !aLeRole(user, "CEO") && /vidéo|video/i.test(tache.libelle) && /vidéo|video/i.test(tache.etape.titre)) return;
   if (!tache.faite && (await bloqueParAcompte(tache.libelle, tache.etape))) {
     throw new Error(messagePaiementBloquant(tache.libelle));
   }
@@ -824,6 +838,59 @@ export async function basculerTache(formData: FormData) {
       });
     }
   }
+  rafraichir();
+}
+
+async function pilotageAutorise(user: { id: string }, dossierId: string) {
+  const dossier = await prisma.dossier.findUnique({
+    where: { id: dossierId },
+    select: { procedure: { select: { pilotageIds: true } } },
+  });
+  return Boolean(dossier && peutPiloter(user, dossier.procedure.pilotageIds));
+}
+
+export async function attribuerTache(formData: FormData) {
+  const user = await requireUser();
+  if (estLectureSeule(user)) return { error: "Ce profil consulte seulement." };
+  const tache = await prisma.tacheDossier.findUnique({
+    where: { id: String(formData.get("tacheId") ?? "") },
+    include: { etape: { include: { etapeModele: { select: { roles: true, rolesCloture: true } } } } },
+  });
+  if (!tache || tache.etape.statut !== "EN_COURS") return { error: "Cette étape n'est pas en cours." };
+  if (!(await pilotageAutorise(user, tache.etape.dossierId))) return { error: "Le pilotage de cette procédure ne vous est pas ouvert." };
+  const ids = [...new Set(formData.getAll("assigneId").map((valeur) => String(valeur).trim()).filter(Boolean))];
+  const etapeAcces = await chargerEtapePourAcces(tache.etape.id);
+  const roles = rolesDeLEtape(etapeAcces ?? tache.etape);
+  const personnes = ids.length
+    ? await prisma.user.findMany({ where: { id: { in: ids }, actif: true }, select: { id: true, role: true, autresRoles: true } })
+    : [];
+  const valides = personnes.filter((personne) => personne.id === tache.etape.responsableId || (tache.etape.deleguesIds ?? "").split(",").includes(personne.id) || chargeEtape(personne, roles));
+  if (valides.length !== ids.length) return { error: "Choisissez uniquement des personnes autorisées sur cette étape." };
+  await prisma.tacheDossier.update({
+    where: { id: tache.id },
+    data: { assigneIds: ids.length ? ids.join(",") : null },
+  });
+  rafraichir();
+}
+
+export async function definirClotureEtape(formData: FormData) {
+  const user = await requireUser();
+  if (estLectureSeule(user)) return { error: "Ce profil consulte seulement." };
+  const etapeId = String(formData.get("etapeId") ?? "");
+  const etape = await prisma.dossierEtape.findUnique({ where: { id: etapeId }, select: { id: true, statut: true, dossierId: true } });
+  if (!etape || etape.statut !== "EN_COURS") return { error: "Cette étape n'est pas en cours." };
+  if (!(await pilotageAutorise(user, etape.dossierId))) return { error: "Le pilotage de cette procédure ne vous est pas ouvert." };
+  const ids = [...new Set(formData.getAll("clotureId").map((valeur) => String(valeur).trim()).filter(Boolean))];
+  const etapeAcces = await chargerEtapePourAcces(etape.id);
+  const roles = `${rolesDeLEtape(etapeAcces ?? { roles: "" })},${rolesClotureDeLEtape(etapeAcces ?? { roles: "" })}`;
+  const personnes = ids.length
+    ? await prisma.user.findMany({ where: { id: { in: ids }, actif: true }, select: { id: true, role: true, autresRoles: true } })
+    : [];
+  if (personnes.some((personne) => !chargeEtape(personne, roles))) return { error: "La clôture se limite aux intervenants et aux rôles de cette étape." };
+  await prisma.dossierEtape.update({
+    where: { id: etape.id },
+    data: { clotureIds: ids.length ? ids.join(",") : null },
+  });
   rafraichir();
 }
 
@@ -1087,9 +1154,6 @@ export async function renommerPiece(_etat: EtatAction, formData: FormData): Prom
 export async function relancerResponsable(_etat: EtatAction, formData: FormData): Promise<EtatAction> {
   const user = await requireUser();
   if (estLectureSeule(user)) return { error: "Ce profil consulte seulement." };
-  if (!peutReaffecter(user) && !aLeRole(user, "CEO", "ADMINISTRATEUR", "RESPONSABLE_COMMERCIALE")) {
-    return { error: "Relance réservée à la direction et au pilotage." };
-  }
   const etapeId = String(formData.get("etapeId") ?? "");
   const urgent = formData.get("urgent") === "on";
   const note = String(formData.get("message") ?? "").trim().slice(0, 240);
@@ -1100,6 +1164,7 @@ export async function relancerResponsable(_etat: EtatAction, formData: FormData)
     include: { dossier: { select: { reference: true, id: true } } },
   });
   if (!etape) return { error: "Étape introuvable." };
+  if (!(await pilotageAutorise(user, etape.dossier.id))) return { error: "Le pilotage de cette procédure ne vous est pas ouvert." };
   const roles = rolesDeLEtape(etapeAcces).split(",").filter(Boolean) as Role[];
   const ids = [...new Set([etape.responsableId, ...(etape.deleguesIds?.split(",") ?? [])].filter((id): id is string => Boolean(id)))];
   const cibles = ids.length
@@ -1142,16 +1207,13 @@ export async function relancerResponsable(_etat: EtatAction, formData: FormData)
 export async function reaffecter(_etat: EtatAction, formData: FormData): Promise<EtatAction> {
   const user = await requireUser();
   if (estLectureSeule(user)) return { error: "Ce profil consulte seulement. Les modifications et les suppressions sont fermées." };
-  if (!peutReaffecter(user)) return { error: "Vous ne pouvez pas réaffecter un dossier." };
   const etape = await prisma.dossierEtape.findUnique({
     where: { id: String(formData.get("etapeId") ?? "") },
     include: { etapeModele: { select: { roles: true, rolesCloture: true } } },
   });
   const ids = [...new Set(formData.getAll("userId").map((v) => String(v).trim()).filter(Boolean))];
   if (!etape || etape.statut !== "EN_COURS" || ids.length === 0) return { error: "Choisissez au moins une personne." };
-  if (!voitToutLeDossier(user) && !intervientSurEtape(user, etape) && !aLeRole(user, "CEO", "ADMINISTRATEUR")) {
-    return { error: "Réaffectation réservée aux profils en charge de cette étape." };
-  }
+  if (!(await pilotageAutorise(user, etape.dossierId))) return { error: "Le pilotage de cette procédure ne vous est pas ouvert." };
   const trouves = await prisma.user.findMany({ where: { id: { in: ids }, actif: true } });
   // Conserve l'ordre coché dans le formulaire : le premier reste le responsable principal.
   const parId = new Map(trouves.map((cible) => [cible.id, cible]));
@@ -1266,12 +1328,10 @@ export async function modifierDelai(_etat: EtatAction, formData: FormData): Prom
 export async function modifierLimite(_etat: EtatAction, formData: FormData): Promise<EtatAction> {
   const user = await requireUser();
   if (estLectureSeule(user)) return { error: "Ce profil consulte seulement. Les modifications et les suppressions sont fermées." };
-  if (!aLeRole(user, "CEO")) {
-    return { error: "Seul le directeur peut modifier l'échéance d'une étape." };
-  }
   const valeur = String(formData.get("limite") ?? "");
   const etape = await prisma.dossierEtape.findUnique({ where: { id: String(formData.get("etapeId") ?? "") } });
   if (!etape || etape.statut !== "EN_COURS") return { error: "Étape introuvable." };
+  if (!(await pilotageAutorise(user, etape.dossierId))) return { error: "Le pilotage de cette procédure ne vous est pas ouvert." };
   await prisma.dossierEtape.update({
     where: { id: etape.id },
     data: {
@@ -1384,12 +1444,21 @@ export async function modifierMontantConvenu(_etat: EtatAction, formData: FormDa
   if (!peutModifierMontant(user)) return { error: "Vous ne pouvez pas modifier le montant convenu." };
   const montant = entier(formData.get("montantConvenu"));
   if (montant == null || montant < 0) return { error: "Montant invalide." };
+  const id = String(formData.get("dossierId") ?? "");
+  const avant = await prisma.dossier.findUnique({ where: { id }, select: { id: true, montantConvenu: true } });
+  if (!avant) return { error: "Dossier introuvable." };
   const dossier = await prisma.dossier.update({
-    where: { id: String(formData.get("dossierId") ?? "") },
+    where: { id },
     data: { montantConvenu: montant },
   });
   await prisma.audit.create({
-    data: { userId: user.id, action: "MONTANT_CONVENU", entite: "Dossier", entiteId: dossier.id, detail: String(montant) },
+    data: {
+      userId: user.id,
+      action: "MONTANT_CONVENU",
+      entite: "Dossier",
+      entiteId: dossier.id,
+      detail: `${avant.montantConvenu ?? "non fixé"} → ${montant}`,
+    },
   });
   rafraichir();
   return null;

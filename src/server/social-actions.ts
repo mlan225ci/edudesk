@@ -12,14 +12,11 @@ import { chargerEtapePourAcces } from "@/server/etape-acces";
 import {
   estLectureSeule,
   filtreParRoles,
-  intervientSurEtape,
-  peutAgirPartieProcedure,
   peutDemanderFonds,
   peutDemanderVisuel,
   peutEcrireSocial,
-  peutMarquerRdv,
+  peutSaisirPriseDeVue,
   peutStatutDepannage,
-  peutStatutVideo,
   peutValiderFonds,
 } from "@/server/permissions";
 import { requireUser } from "@/server/session";
@@ -282,9 +279,7 @@ export async function marquerRdvVideo(_etat: EtatAction, formData: FormData): Pr
     select: { id: true, etapes: { select: { roles: true, responsableId: true, deleguesIds: true } } },
   });
   if (!dossier) return { error: "Dossier introuvable." };
-  if (!peutMarquerRdv(user) && !peutAgirPartieProcedure(user, dossier.etapes)) {
-    return { error: "La responsable commerciale, le secrétariat ou un rôle de l'étape note le rendez-vous." };
-  }
+  if (!peutSaisirPriseDeVue(user)) return { error: "Seul le social manager enregistre les prises de vue." };
   const brut = String(formData.get("rdvVideoLe") ?? "");
   if (brut && !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}$/.test(brut)) return { error: "Indiquez la date et l'heure." };
   const rdv = brut ? new Date(`${brut}:00.000Z`) : null;
@@ -301,9 +296,7 @@ export async function marquerStatutVideo(_etat: EtatAction, formData: FormData):
   const user = await requireUser();
   const etape = await chargerEtapePourAcces(String(formData.get("etapeId") ?? ""));
   if (!etape) return { error: "Étape introuvable." };
-  if (!peutStatutVideo(user) && !intervientSurEtape(user, etape)) {
-    return { error: "Le social media ou un rôle de cette étape indique le statut de la vidéo." };
-  }
+  if (!peutSaisirPriseDeVue(user)) return { error: "Seul le social manager enregistre les prises de vue." };
   const statut = String(formData.get("statutVideo") ?? "");
   const precision = String(formData.get("precisionVideo") ?? "").trim();
   if (statut && !statutsVideo().some((item) => item.value === statut)) return { error: "Statut inconnu." };

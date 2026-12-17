@@ -447,6 +447,7 @@ export async function creerDossier(input: {
   actor: SessionUser;
   piecesReportees?: { libelle: string; fichierNom?: string | null; fichierChemin?: string | null }[];
   origineId?: string;
+  commentaire?: string | null;
 }): Promise<Resultat & { reference?: string }> {
   const outbox: string[] = [];
   const resultat = await prisma.$transaction(async (tx) => {
@@ -472,6 +473,7 @@ export async function creerDossier(input: {
         procedureId: procedure.id,
         statut: "ORIENTATION",
         dossierOrigineId: input.origineId,
+        commentaire: input.commentaire?.trim() || null,
         montantConvenu: procedure.tarifXof > 0 ? procedure.tarifXof : null,
       },
     });
@@ -488,6 +490,11 @@ export async function creerDossier(input: {
           roles: etape.roles,
           rolesCloture: etape.rolesCloture,
           acompte: etape.acompte,
+          acompteLibelle: etape.acompteLibelle,
+          videoDemandee: etape.videoDemandee,
+          videoObligatoire: etape.videoObligatoire,
+          videoTitre: etape.videoTitre,
+          tachesVisiblesATous: etape.tachesVisiblesATous,
           jalon: etape.jalon,
           choixEcole: etape.choixEcole,
           delaiHeures: etape.delaiHeures,
@@ -608,8 +615,9 @@ export async function cloturerEtape(input: {
         const paiement = await tx.paiement.findFirst({
           where: { dossierId: etape.dossierId, type },
         });
-        if (!paiement) manques.push(labelTypePaiement(type));
+        if (!paiement) manques.push(etape.acompte === "AUTRE" && etape.acompteLibelle ? etape.acompteLibelle : labelTypePaiement(type));
       }
+      if (etape.videoObligatoire && !etape.videoLien) manques.push("Vidéo de l'étape");
       if (etape.choixEcole) {
         const retenue = await tx.candidature.findFirst({
           where: { dossierId: etape.dossierId, statut: "CHOISIE" },

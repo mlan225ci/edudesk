@@ -1,9 +1,10 @@
-import { Check, Download, Eye, FileCheck2, FileClock, FileText, FolderOpen, Pencil, X } from "lucide-react";
+import { Check, Download, Eye, FileCheck2, FileClock, FileText, FolderOpen, X } from "lucide-react";
 import { formatJour } from "@/lib/format";
-import { BoutonEnvoi, FormAction, Formulaire } from "@/components/formulaire";
+import { BoutonEnvoi, FormAction } from "@/components/formulaire";
 import { JoindreScan } from "@/components/joindre-scan";
 import { refuserDepot, validerDepot } from "@/server/communication-actions";
-import { renommerPiece, signalerManquante } from "@/server/actions";
+import { signalerManquante } from "@/server/actions";
+import { RenommerDocument } from "@/components/renommer-document";
 
 export type DocumentVue = {
   id: string;
@@ -91,19 +92,7 @@ export function ListeDocuments({
               <a href={`/api/pieces/${document.id}?telecharger=1`} className="bouton-fantome shrink-0 px-2" title={`Télécharger ${document.libelle}`} aria-label={`Télécharger ${document.libelle}`}>
                 <Download size={15} />
               </a>
-              {peutJoindre ? (
-                <details className="relative shrink-0">
-                  <summary className="bouton-fantome cursor-pointer list-none px-2" title="Renommer le fichier" aria-label={`Renommer ${document.libelle}`}>
-                    <Pencil size={14} />
-                  </summary>
-                  <div className="absolute right-0 z-20 mt-1 w-64 rounded-xl border border-line bg-white p-2.5 shadow-lg">
-                    <Formulaire action={renommerPiece} submit="Renommer" succes="Document renommé" className="grid gap-2">
-                      <input type="hidden" name="pieceId" value={document.id} />
-                      <input className="champ text-xs" name="libelle" defaultValue={document.libelle} required />
-                    </Formulaire>
-                  </div>
-                </details>
-              ) : null}
+              {peutJoindre ? <RenommerDocument id={document.id} libelle={document.libelle} /> : null}
               <a href={`/api/pieces/${document.id}`} target="_blank" rel="noreferrer" className="bouton-fantome shrink-0 px-2 sm:hidden" aria-label={`Consulter ${document.libelle}`}>
                 <Eye size={15} />
               </a>

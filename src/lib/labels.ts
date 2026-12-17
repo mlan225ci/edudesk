@@ -285,6 +285,7 @@ export function typePourAcompte(acompte: AcompteExige): TypePaiement | null {
   if (acompte === "BASSIN") return "HONORAIRES_BASSIN";
   if (acompte === "INVITATION") return "HONORAIRES_INVITATION";
   if (acompte === "PASSEPORT") return "DEPOT_PASSEPORT";
+  if (acompte === "AUTRE") return "AUTRE";
   return null;
 }
 

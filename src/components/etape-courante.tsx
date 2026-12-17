@@ -10,7 +10,7 @@ import { estLettreDefinitive } from "@/lib/labels";
 
 export const TAILLE_MAX = 10 * 1024 * 1024;
 
-type TacheVue = { id: string; libelle: string; obligatoire: boolean; faite: boolean };
+type TacheVue = { id: string; libelle: string; obligatoire: boolean; faite: boolean; peutCocher?: boolean };
 type PieceVue = { id: string; libelle: string; obligatoire: boolean; recue: boolean; fichier: boolean };
 type IssueVue = { id: string; libelle: string; effet: "SUITE" | "RELANCE" | "BOUCLE" };
 
@@ -82,7 +82,8 @@ export function EtapeCourante({
   const verrouillee = (libelle: string) => Boolean(attentePaiement) && estLettreDefinitive(libelle);
 
   const basculer = (tache: TacheVue) => {
-    if (!droitTaches || enCours[tache.id]) return;
+    const droit = tache.peutCocher ?? droitTaches;
+    if (!droit || enCours[tache.id]) return;
     if (!faites[tache.id] && verrouillee(tache.libelle)) {
       toast(`Encaissez d'abord : ${attentePaiement}.`, "erreur");
       return;
@@ -218,7 +219,7 @@ export function EtapeCourante({
                   <button
                     type="button"
                     onClick={() => basculer(tache)}
-                    disabled={!droitTaches}
+                    disabled={!(tache.peutCocher ?? droitTaches)}
                     aria-pressed={faite}
                     className={`group flex w-full items-center gap-3.5 rounded-xl border px-4 py-3.5 text-left text-sm transition duration-200 active:scale-[0.99] disabled:cursor-default ${
                       faite ? "border-vert/25 bg-vert/[0.06]" : "border-ink/[0.08] bg-white hover:border-desk/35 hover:bg-desk/[0.03] hover:shadow-sm"
